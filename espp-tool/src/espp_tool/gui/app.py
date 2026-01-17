@@ -186,9 +186,8 @@ class ESPPApp:
         """Build navigation items"""
         items = [
             (0, "📊", "Sync", "Extract from EquatePlus"),
-            (1, "💰", "Calculator", "IBKR Cost Basis"),
-            (2, "🧮", "Calculator2", "Enhanced Calculator"),
-            (3, "⚙️", "Settings", "Configuration"),
+            (1, "🧮", "Calculator", "IBKR Cost Basis"),
+            (2, "⚙️", "Settings", "Configuration"),
         ]
         
         return [self._nav_item(i, icon, title, sub) for i, icon, title, sub in items]
@@ -237,13 +236,12 @@ class ESPPApp:
         # Update content
         screens = [
             self._build_sync_screen,
-            self._build_calculator_screen,
-            self._build_calculator2_screen,
+            self._build_calculator2_screen,  # Now the main Calculator
             self._build_settings_screen,
         ]
         self.content_area.content = screens[index]()
         
-        screen_names = ["Sync", "Calculator", "Calculator2", "Settings"]
+        screen_names = ["Sync", "Calculator", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
         
         self.page.update()
@@ -946,7 +944,7 @@ class ESPPApp:
         
         transfer_date_card = ft.Container(
             content=ft.Column([
-                ft.Text("Step 1: Enter Transfer Date & Account", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                ft.Text("Step 7: Enter Transfer Date & Account", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
                 ft.Container(height=8),
                 ft.Row([
                     self.calc2_date_input,
@@ -973,7 +971,7 @@ class ESPPApp:
         lots_card = ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Text("Step 2: Add Lots", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                    ft.Text("Step 8: Add Lots", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
                     ft.Container(expand=True),
                     ft.Text(f"Transfer: {self.calc2_transfer_date or 'Not set'}", size=12, color=Colors.TEXT_TERTIARY),
                 ]),
@@ -1059,16 +1057,9 @@ class ESPPApp:
         # Main layout
         return ft.Column([
             ft.Row([
-                ft.Text("Calculator2 - Enhanced IBKR Cost Basis", size=24, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                ft.Container(expand=True),
-                ft.Container(
-                    content=ft.Text("NEW", size=11, color="white", weight=ft.FontWeight.W_600),
-                    bgcolor=Colors.SUCCESS,
-                    padding=ft.padding.symmetric(horizontal=8, vertical=4),
-                    border_radius=4,
-                ),
+                ft.Text("Calculator - IBKR Cost Basis", size=24, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
             ]),
-            ft.Text("Track transfer dates and calculate cost basis", size=13, color=Colors.TEXT_SECONDARY),
+            ft.Text("Track transfer dates and calculate cost basis for IBKR", size=13, color=Colors.TEXT_SECONDARY),
             ft.Container(height=15),
             instructions,
             ft.Container(height=15),
