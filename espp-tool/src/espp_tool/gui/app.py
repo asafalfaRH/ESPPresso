@@ -32,6 +32,14 @@ class ESPPApp:
         
         # Calculator state
         self.calc_lots = []
+        
+        # Calculator2 state
+        self.calc2_transfer_date = ""
+        self.calc2_lots = []  # List of {acq_date, quantity, fmv, total_cost}
+        self.calc2_completed_dates = []  # List of {date, lots_count, completed_at}
+        
+        # Load completed dates from file
+        self._load_calc2_data()
     
     def main(self, page: ft.Page):
         """Main entry point called by Flet"""
@@ -176,9 +184,10 @@ class ESPPApp:
     def _build_nav_items(self):
         """Build navigation items"""
         items = [
-            (0, "📊", "Sync", "Extract from EquatePlus"),
-            (1, "💰", "Calculator", "IBKR Cost Basis"),
-            (2, "⚙️", "Settings", "Configuration"),
+            (0, "[S]", "Sync", "Extract from EquatePlus"),
+            (1, "[C]", "Calculator", "IBKR Cost Basis"),
+            (2, "[C2]", "Calculator2", "Enhanced Calculator"),
+            (3, "[=]", "Settings", "Configuration"),
         ]
         
         return [self._nav_item(i, icon, title, sub) for i, icon, title, sub in items]
@@ -228,11 +237,12 @@ class ESPPApp:
         screens = [
             self._build_sync_screen,
             self._build_calculator_screen,
+            self._build_calculator2_screen,
             self._build_settings_screen,
         ]
         self.content_area.content = screens[index]()
         
-        screen_names = ["Sync", "Calculator", "Settings"]
+        screen_names = ["Sync", "Calculator", "Calculator2", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
         
         self.page.update()
@@ -849,6 +859,408 @@ class ESPPApp:
             self._log("pyperclip not installed", "error")
         except Exception as ex:
             self._log(f"Copy failed: {ex}", "error")
+    
+    # =========================================================================
+    # CALCULATOR2 SCREEN - Enhanced Calculator with Transfer Date Tracking
+    # =========================================================================
+    
+    def _load_calc2_data(self):
+        """Load Calculator2 data from persistent storage"""
+        import json
+        try:
+            data_file = Path("data/calc2_completed.json")
+            if data_file.exists():
+                with open(data_file, 'r') as f:
+                    data = json.load(f)
+                    self.calc2_completed_dates = data.get('completed_dates', [])
+        except Exception:
+            self.calc2_completed_dates = []
+    
+    def _save_calc2_data(self):
+        """Save Calculator2 data to persistent storage"""
+        import json
+        try:
+            data_file = Path("data/calc2_completed.json")
+            data_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(data_file, 'w') as f:
+                json.dump({
+                    'completed_dates': self.calc2_completed_dates
+                }, f, indent=2)
+        except Exception as ex:
+            self._log(f"Failed to save data: {ex}", "error")
+    
+    def _build_calculator2_screen(self):
+        """Build the enhanced Calculator2 screen"""
+        # Get acquisition dates from sync data
+        acq_dates = []
+        if self.sync_data and self.sync_data.calculated_lots:
+            acq_dates = sorted(set(
+                lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+                for lot in self.sync_data.calculated_lots
+            ), reverse=True)
+        
+        # Build instructions
+        instructions = ft.Container(
+            content=ft.Column([
+                ft.Text("Instructions", size=16, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(height=8),
+                self._calc2_step("Step 1:", "Log in to IBKR Portal"),
+                self._calc2_step("Step 2:", "Go to Performance & Reports > Tax Documents"),
+                self._calc2_step("Step 3:", "Click 'Cost Basis' tab"),
+                self._calc2_step("Step 4:", "Click 'Position Transfer' section"),
+                self._calc2_step("Step 5:", "Select your account from the dropdown"),
+                self._calc2_step("Step 6:", "Fill in the Transfer Date from IBKR below", is_new=True),
+                ft.Container(
+                    content=ft.Text("Example format: Jan 15, 2025 or Dec 04, 2025", size=12, color=Colors.TEXT_TERTIARY, italic=True),
+                    padding=ft.padding.only(left=20, top=5),
+                ),
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            padding=15,
+            border_radius=8,
+            border=ft.border.all(1, Colors.BORDER),
+        )
+        
+        # Transfer date input
+        self.calc2_date_input = ft.TextField(
+            label="Transfer Date (as shown in IBKR)",
+            hint_text="e.g., Dec 04, 2025",
+            value=self.calc2_transfer_date,
+            on_change=self._on_calc2_date_change,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+        )
+        
+        transfer_date_card = ft.Container(
+            content=ft.Column([
+                ft.Text("Step 1: Enter Transfer Date", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                ft.Container(height=8),
+                self.calc2_date_input,
+                ft.Container(height=10),
+                ft.ElevatedButton(
+                    content=ft.Text("Save Transfer Date"),
+                    bgcolor=Colors.RED,
+                    color="white",
+                    on_click=self._on_calc2_save_date,
+                ),
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            padding=15,
+            border_radius=8,
+            border=ft.border.all(2, Colors.RED),
+        )
+        
+        # Lots entry section
+        self.calc2_lots_column = ft.Column([], spacing=10)
+        self._rebuild_calc2_lots(acq_dates)
+        
+        lots_card = ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Text("Step 2: Add Lots", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                    ft.Container(expand=True),
+                    ft.Text(f"Transfer: {self.calc2_transfer_date or 'Not set'}", size=12, color=Colors.TEXT_TERTIARY),
+                ]),
+                ft.Container(height=10),
+                self.calc2_lots_column,
+                ft.Container(height=10),
+                ft.OutlinedButton(
+                    content=ft.Text("+ Add Another Lot"),
+                    on_click=lambda e: self._add_calc2_lot(acq_dates),
+                ),
+                ft.Container(height=15),
+                ft.Row([
+                    ft.Container(expand=True),
+                    ft.ElevatedButton(
+                        content=ft.Text("Mark as Done"),
+                        bgcolor=Colors.SUCCESS,
+                        color="white",
+                        on_click=self._on_calc2_mark_done,
+                    ),
+                ]),
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            padding=15,
+            border_radius=8,
+            border=ft.border.all(2, Colors.SUCCESS),
+        )
+        
+        # Completed dates list
+        completed_items = []
+        for item in self.calc2_completed_dates[-10:]:  # Show last 10
+            completed_items.append(
+                ft.Container(
+                    content=ft.Row([
+                        ft.Text(item.get('date', ''), size=13, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
+                        ft.Text(f"{item.get('lots_count', 0)} lots", size=12, color=Colors.TEXT_TERTIARY),
+                        ft.Container(expand=True),
+                        ft.Text("Done", size=12, color=Colors.SUCCESS),
+                    ]),
+                    bgcolor=Colors.BG_DARK,
+                    padding=10,
+                    border_radius=6,
+                    border=ft.border.only(left=ft.BorderSide(3, Colors.SUCCESS)),
+                )
+            )
+        
+        if not completed_items:
+            completed_items.append(
+                ft.Text("No completed dates yet", size=12, color=Colors.TEXT_TERTIARY, italic=True)
+            )
+        
+        completed_card = ft.Container(
+            content=ft.Column([
+                ft.Text("Completed Transfer Dates", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("Dates you have already updated in IBKR", size=12, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=10),
+                ft.Column(completed_items, spacing=8),
+                ft.Container(height=15),
+                ft.Row([
+                    ft.Container(
+                        content=ft.Column([
+                            ft.Text(str(len(self.calc2_completed_dates)), size=24, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                            ft.Text("Completed", size=11, color=Colors.TEXT_TERTIARY),
+                        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                        bgcolor=Colors.BG_DARK,
+                        padding=15,
+                        border_radius=6,
+                        expand=True,
+                    ),
+                ]),
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            padding=15,
+            border_radius=8,
+            border=ft.border.all(1, Colors.BORDER),
+        )
+        
+        # Main layout
+        return ft.Column([
+            ft.Row([
+                ft.Text("Calculator2 - Enhanced IBKR Cost Basis", size=24, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(expand=True),
+                ft.Container(
+                    content=ft.Text("NEW", size=11, color="white", weight=ft.FontWeight.W_600),
+                    bgcolor=Colors.SUCCESS,
+                    padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                    border_radius=4,
+                ),
+            ]),
+            ft.Text("Track transfer dates and calculate cost basis", size=13, color=Colors.TEXT_SECONDARY),
+            ft.Container(height=15),
+            instructions,
+            ft.Container(height=15),
+            ft.Row([
+                ft.Container(content=transfer_date_card, expand=True),
+                ft.Container(width=15),
+                ft.Container(content=completed_card, width=300),
+            ], vertical_alignment=ft.CrossAxisAlignment.START),
+            ft.Container(height=15),
+            lots_card,
+        ], scroll=ft.ScrollMode.AUTO)
+    
+    def _calc2_step(self, number: str, text: str, is_new: bool = False):
+        """Create a step item"""
+        return ft.Container(
+            content=ft.Row([
+                ft.Text(number, size=13, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS if is_new else Colors.RED),
+                ft.Container(width=8),
+                ft.Text(text, size=13, color=Colors.TEXT_PRIMARY),
+                ft.Container(
+                    content=ft.Text("NEW", size=10, color="white"),
+                    bgcolor=Colors.SUCCESS,
+                    padding=ft.padding.symmetric(horizontal=6, vertical=2),
+                    border_radius=3,
+                    visible=is_new,
+                ),
+            ]),
+            padding=ft.padding.symmetric(vertical=6, horizontal=12),
+            bgcolor=Colors.BG_DARK if is_new else Colors.BG_ELEVATED,
+            border_radius=4,
+            border=ft.border.only(left=ft.BorderSide(3, Colors.SUCCESS if is_new else Colors.RED)),
+        )
+    
+    def _rebuild_calc2_lots(self, acq_dates: list):
+        """Rebuild the lots column"""
+        self.calc2_lots_column.controls.clear()
+        
+        if not self.calc2_lots:
+            # Add one empty lot by default
+            self.calc2_lots.append({'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0})
+        
+        for i, lot in enumerate(self.calc2_lots):
+            self.calc2_lots_column.controls.append(
+                self._build_calc2_lot_row(i, lot, acq_dates)
+            )
+    
+    def _build_calc2_lot_row(self, index: int, lot: dict, acq_dates: list):
+        """Build a single lot entry row"""
+        # Dropdown options
+        options = [ft.dropdown.Option("", "Select date...")]
+        for d in acq_dates:
+            options.append(ft.dropdown.Option(d, d))
+        
+        # Get FMV for selected date
+        fmv = self.fmv_lookup.get(lot.get('acq_date', ''), 0)
+        quantity = float(lot.get('quantity', 0) or 0)
+        total = fmv * quantity
+        
+        # Copy button
+        def on_copy(e, idx=index):
+            self._copy_calc2_lot(idx)
+        
+        # Date change handler
+        def on_date_change(e, idx=index):
+            self.calc2_lots[idx]['acq_date'] = e.control.value
+            self._refresh_calc2_lots(acq_dates)
+        
+        # Quantity change handler  
+        def on_qty_change(e, idx=index):
+            self.calc2_lots[idx]['quantity'] = e.control.value
+            self._refresh_calc2_lots(acq_dates)
+        
+        return ft.Container(
+            content=ft.Row([
+                # Copy button
+                ft.IconButton(
+                    content=ft.Text("Copy", size=10),
+                    tooltip="Copy total cost to clipboard",
+                    on_click=on_copy,
+                    style=ft.ButtonStyle(bgcolor=Colors.BG_DARK),
+                ),
+                # Acquisition Date dropdown
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("Acquisition Date", size=10, color=Colors.TEXT_TERTIARY),
+                        ft.Dropdown(
+                            value=lot.get('acq_date', ''),
+                            options=options,
+                            on_select=on_date_change,
+                            width=150,
+                            text_size=12,
+                            content_padding=8,
+                        ),
+                    ], spacing=2),
+                ),
+                # Quantity input
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("Quantity", size=10, color=Colors.TEXT_TERTIARY),
+                        ft.TextField(
+                            value=str(lot.get('quantity', '')),
+                            on_change=on_qty_change,
+                            width=100,
+                            text_size=12,
+                            content_padding=8,
+                        ),
+                    ], spacing=2),
+                ),
+                # FMV (auto-filled)
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("FMV/Share", size=10, color=Colors.TEXT_TERTIARY),
+                        ft.Container(
+                            content=ft.Text(f"${fmv:.2f}" if fmv else "-", size=12, color=Colors.TEXT_SECONDARY),
+                            bgcolor=Colors.BG_DARK,
+                            padding=8,
+                            border_radius=4,
+                            width=90,
+                        ),
+                    ], spacing=2),
+                ),
+                # Total Cost (calculated)
+                ft.Container(
+                    content=ft.Column([
+                        ft.Text("Total Cost", size=10, color=Colors.TEXT_TERTIARY),
+                        ft.Container(
+                            content=ft.Text(f"${total:.2f}" if total else "-", size=12, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                            bgcolor=Colors.BG_DARK,
+                            padding=8,
+                            border_radius=4,
+                            width=100,
+                        ),
+                    ], spacing=2),
+                ),
+            ], spacing=10),
+            bgcolor=Colors.BG_ELEVATED,
+            padding=12,
+            border_radius=8,
+        )
+    
+    def _refresh_calc2_lots(self, acq_dates: list):
+        """Refresh lots display"""
+        self._rebuild_calc2_lots(acq_dates)
+        if self.page:
+            self.page.update()
+    
+    def _add_calc2_lot(self, acq_dates: list):
+        """Add a new lot entry"""
+        self.calc2_lots.append({'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0})
+        self._rebuild_calc2_lots(acq_dates)
+        if self.page:
+            self.page.update()
+    
+    def _copy_calc2_lot(self, index: int):
+        """Copy lot total cost to clipboard"""
+        try:
+            import pyperclip
+            lot = self.calc2_lots[index]
+            fmv = self.fmv_lookup.get(lot.get('acq_date', ''), 0)
+            quantity = float(lot.get('quantity', 0) or 0)
+            total = fmv * quantity
+            pyperclip.copy(f"{total:.2f}")
+            self._log(f"Copied: ${total:.2f}", "success")
+        except Exception as ex:
+            self._log(f"Copy failed: {ex}", "error")
+    
+    def _on_calc2_date_change(self, e):
+        """Handle transfer date change"""
+        self.calc2_transfer_date = e.control.value
+    
+    def _on_calc2_save_date(self, e):
+        """Save transfer date"""
+        if self.calc2_transfer_date:
+            self._log(f"Transfer date saved: {self.calc2_transfer_date}", "success")
+            # Clear lots for new date
+            self.calc2_lots = [{'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0}]
+            # Refresh screen
+            self.content_area.content = self._build_calculator2_screen()
+            self.page.update()
+        else:
+            self._log("Please enter a transfer date", "warning")
+    
+    def _on_calc2_mark_done(self, e):
+        """Mark current transfer date as done"""
+        if not self.calc2_transfer_date:
+            self._log("Please enter a transfer date first", "warning")
+            return
+        
+        # Count valid lots
+        valid_lots = sum(1 for lot in self.calc2_lots if lot.get('acq_date') and lot.get('quantity'))
+        
+        if valid_lots == 0:
+            self._log("Please add at least one lot", "warning")
+            return
+        
+        # Add to completed list
+        self.calc2_completed_dates.append({
+            'date': self.calc2_transfer_date,
+            'lots_count': valid_lots,
+            'completed_at': datetime.now().isoformat(),
+        })
+        
+        # Save to file
+        self._save_calc2_data()
+        
+        self._log(f"Marked as done: {self.calc2_transfer_date} ({valid_lots} lots)", "success")
+        
+        # Reset for next date
+        self.calc2_transfer_date = ""
+        self.calc2_lots = []
+        
+        # Refresh screen
+        self.content_area.content = self._build_calculator2_screen()
+        self.page.update()
     
     # =========================================================================
     # SETTINGS SCREEN
