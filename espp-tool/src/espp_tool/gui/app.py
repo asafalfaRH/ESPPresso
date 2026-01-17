@@ -35,6 +35,7 @@ class ESPPApp:
         
         # Calculator2 state
         self.calc2_transfer_date = ""
+        self.calc2_account_number = ""
         self.calc2_lots = []  # List of {acq_date, quantity, fmv, total_cost}
         self.calc2_completed_dates = []  # List of {date, lots_count, completed_at}
         
@@ -929,13 +930,28 @@ class ESPPApp:
             on_change=self._on_calc2_date_change,
             border_color=Colors.BORDER,
             focused_border_color=Colors.RED,
+            expand=True,
+        )
+        
+        # Account number input
+        self.calc2_account_input = ft.TextField(
+            label="Account Number",
+            hint_text="e.g., U12345678",
+            value=getattr(self, 'calc2_account_number', ''),
+            on_change=self._on_calc2_account_change,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+            width=150,
         )
         
         transfer_date_card = ft.Container(
             content=ft.Column([
-                ft.Text("Step 1: Enter Transfer Date", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                ft.Text("Step 1: Enter Transfer Date & Account", size=14, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
                 ft.Container(height=8),
-                self.calc2_date_input,
+                ft.Row([
+                    self.calc2_date_input,
+                    self.calc2_account_input,
+                ], spacing=10),
                 ft.Container(height=10),
                 ft.ElevatedButton(
                     content=ft.Text("Save Transfer Date"),
@@ -988,13 +1004,15 @@ class ESPPApp:
         # Completed dates list
         completed_items = []
         for item in self.calc2_completed_dates[-10:]:  # Show last 10
+            account_str = item.get('account', '')
             completed_items.append(
                 ft.Container(
                     content=ft.Row([
                         ft.Text(item.get('date', ''), size=13, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
+                        ft.Text(f"({account_str})" if account_str else "", size=11, color=Colors.TEXT_TERTIARY),
                         ft.Text(f"{item.get('lots_count', 0)} lots", size=12, color=Colors.TEXT_TERTIARY),
                         ft.Container(expand=True),
-                        ft.Text("Done", size=12, color=Colors.SUCCESS),
+                        ft.Text("✓ Done", size=12, color=Colors.SUCCESS),
                     ]),
                     bgcolor=Colors.BG_DARK,
                     padding=10,
@@ -1102,7 +1120,11 @@ class ESPPApp:
         
         # Get FMV for selected date
         fmv = self.fmv_lookup.get(lot.get('acq_date', ''), 0)
-        quantity = float(lot.get('quantity', 0) or 0)
+        # Safe float conversion with error handling
+        try:
+            quantity = float(lot.get('quantity', 0) or 0)
+        except (ValueError, TypeError):
+            quantity = 0
         total = fmv * quantity
         
         # Copy button
@@ -1114,8 +1136,8 @@ class ESPPApp:
             self.calc2_lots[idx]['acq_date'] = e.control.value
             self._refresh_calc2_lots(acq_dates)
         
-        # Quantity change handler  
-        def on_qty_change(e, idx=index):
+        # Quantity change handler (on_blur to avoid losing focus on each keystroke)
+        def on_qty_blur(e, idx=index):
             self.calc2_lots[idx]['quantity'] = e.control.value
             self._refresh_calc2_lots(acq_dates)
         
@@ -1148,10 +1170,12 @@ class ESPPApp:
                         ft.Text("Quantity", size=10, color=Colors.TEXT_TERTIARY),
                         ft.TextField(
                             value=str(lot.get('quantity', '')),
-                            on_change=on_qty_change,
+                            on_blur=on_qty_blur,
+                            on_submit=on_qty_blur,  # Also trigger on Enter
                             width=100,
                             text_size=12,
                             content_padding=8,
+                            hint_text="0.0000",
                         ),
                     ], spacing=2),
                 ),
@@ -1217,6 +1241,10 @@ class ESPPApp:
         """Handle transfer date change"""
         self.calc2_transfer_date = e.control.value
     
+    def _on_calc2_account_change(self, e):
+        """Handle account number change"""
+        self.calc2_account_number = e.control.value
+    
     def _on_calc2_save_date(self, e):
         """Save transfer date"""
         if self.calc2_transfer_date:
@@ -1245,6 +1273,7 @@ class ESPPApp:
         # Add to completed list
         self.calc2_completed_dates.append({
             'date': self.calc2_transfer_date,
+            'account': self.calc2_account_number,
             'lots_count': valid_lots,
             'completed_at': datetime.now().isoformat(),
         })
@@ -1254,7 +1283,7 @@ class ESPPApp:
         
         self._log(f"Marked as done: {self.calc2_transfer_date} ({valid_lots} lots)", "success")
         
-        # Reset for next date
+        # Reset for next date (keep account number for convenience)
         self.calc2_transfer_date = ""
         self.calc2_lots = []
         
