@@ -150,7 +150,7 @@ class ESPPApp:
                             border_radius=8,
                         ),
                     ], expand=True),
-                    width=280,
+                    width=380,
                     padding=Spacing.LG,
                     bgcolor=Colors.BG_SURFACE,
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
@@ -426,10 +426,69 @@ class ESPPApp:
         )
     
     def _on_sync_click(self, e):
-        """Handle sync button click"""
+        """Handle sync button click - actually run the sync"""
+        import asyncio
+        import threading
+        
         self._log("Starting sync process...", "info")
-        self._log("This will open a browser for EquatePlus login", "info")
-        self._log("Please use the CLI: espp sync", "warning")
+        self._log("Opening browser for EquatePlus login...", "info")
+        
+        # Update button state
+        e.control.disabled = True
+        e.control.content = ft.Text("🔄 Syncing...", color=Colors.TEXT_PRIMARY)
+        self.page.update()
+        
+        def run_sync():
+            try:
+                from ..browser.equateplus import sync_equateplus
+                from decimal import Decimal
+                
+                def on_countdown(remaining: int):
+                    self._log(f"Waiting for login... ({remaining}s)", "info")
+                
+                def on_status(message: str):
+                    self._log(message, "info")
+                
+                # Run sync
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                
+                result = loop.run_until_complete(
+                    sync_equateplus(
+                        login_url="https://www.na.equateplus.com/EquatePlusParticipant2/?login",
+                        login_timeout=300,
+                        discount_rate=Decimal("0.15"),
+                        on_countdown=on_countdown,
+                        on_status=on_status,
+                    )
+                )
+                
+                loop.close()
+                
+                # Update app state
+                self.sync_data = result
+                self.fmv_lookup = {}
+                for lot in result.calculated_lots:
+                    self.fmv_lookup[lot.acquisition_date] = float(lot.fmv)
+                
+                self._log(f"✓ Sync complete! Found {len(result.calculated_lots)} purchases", "success")
+                self._log(f"  Total shares: {result.total_shares:.4f}", "success")
+                
+                # Refresh the screen
+                self.content_area.content = self._build_sync_screen()
+                self.page.update()
+                
+            except Exception as ex:
+                self._log(f"✗ Sync failed: {str(ex)}", "error")
+            finally:
+                # Re-enable button
+                e.control.disabled = False
+                e.control.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
+                self.page.update()
+        
+        # Run in background thread
+        thread = threading.Thread(target=run_sync)
+        thread.start()
     
     # =========================================================================
     # CALCULATOR SCREEN
