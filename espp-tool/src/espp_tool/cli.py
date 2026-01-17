@@ -844,6 +844,30 @@ def load_purchases_from_csv(filepath: str) -> List[ESPPPurchase]:
     return purchases
 
 
+def cmd_gui(args, config: dict, console: ConsoleOutput) -> int:
+    """Launch the GUI application."""
+    web_mode = getattr(args, 'web', False)
+    
+    if web_mode:
+        console.console.print("[cyan]Launching ESPP Tool GUI in browser...[/cyan]")
+    else:
+        console.console.print("[cyan]Launching ESPP Tool GUI...[/cyan]")
+    
+    try:
+        from .gui import run_gui
+        run_gui(web=web_mode)
+        return 0
+    except ImportError as e:
+        console.print_error(
+            "GUI dependencies not installed",
+            "Run: pip install flet"
+        )
+        return 1
+    except Exception as e:
+        console.print_error(f"Failed to launch GUI: {str(e)}")
+        return 1
+
+
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
@@ -851,6 +875,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  espp gui                            # Launch graphical interface
   espp setup                          # Check installation & show guide
   espp sync                           # Sync from EquatePlus (opens browser)
   espp ibkr-update --date 2025-11-13  # Calculate cost basis for IBKR
@@ -872,6 +897,17 @@ For more information, see README.md
     )
     
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
+    
+    # GUI command
+    gui_parser = subparsers.add_parser(
+        "gui",
+        help="Launch the graphical interface",
+    )
+    gui_parser.add_argument(
+        "--web", "-w",
+        action="store_true",
+        help="Run as web app in browser instead of desktop",
+    )
     
     # Setup command
     setup_parser = subparsers.add_parser(
@@ -986,7 +1022,9 @@ For more information, see README.md
     console = ConsoleOutput()
     
     # Execute command
-    if args.command == "setup":
+    if args.command == "gui":
+        return cmd_gui(args, config, console)
+    elif args.command == "setup":
         return cmd_setup(args, config, console)
     elif args.command == "sync":
         return cmd_sync(args, config, console)

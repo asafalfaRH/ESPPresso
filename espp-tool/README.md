@@ -2,6 +2,8 @@
 
 Calculate Fair Market Value (FMV) for IBM ESPP shares and update IBKR cost basis.
 
+![GUI Screenshot](docs/gui-preview.png)
+
 ## 🎯 What This Tool Does
 
 When you transfer ESPP shares from Computershare to Interactive Brokers (IBKR), the cost basis is often wrong. This tool:
@@ -43,6 +45,21 @@ playwright install chromium
 # Install the CLI
 pip install -e .
 ```
+
+### 🖥️ GUI Mode (Recommended)
+
+For the best experience, launch the graphical interface:
+
+```bash
+espp gui
+```
+
+**Features:**
+- 🎨 Professional Red Hat-themed dark UI
+- 📊 Visual sync progress with real-time updates
+- 💰 Interactive lot calculator with FMV display
+- ⚙️ Easy settings management
+- 📋 One-click copy to clipboard
 
 ### Step 2: Sync from EquatePlus (One-time)
 
@@ -154,10 +171,12 @@ Cost_Basis = FMV × Quantity
 
 | Command | Description |
 |---------|-------------|
+| `espp gui` | **Launch graphical interface** (recommended) |
 | `espp sync` | Extract data from EquatePlus (opens browser) |
 | `espp ibkr-update --date DATE --account ID` | Calculate cost basis for a transfer |
 | `espp ibkr-update ... --browser` | Clipboard guided mode |
 | `espp calculate` | Manual FMV calculation (no EquatePlus) |
+| `espp setup` | Check installation & show guide |
 | `espp report --input FILE` | Generate reports from saved data |
 
 ---
