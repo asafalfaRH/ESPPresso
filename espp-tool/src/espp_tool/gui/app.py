@@ -151,7 +151,7 @@ class ESPPApp:
                             border_radius=8,
                         ),
                     ], expand=True),
-                    width=550,  # Even wider to show full log messages
+                    width=420,  # Balanced width with text wrapping
                     padding=Spacing.LG,
                     bgcolor=Colors.BG_SURFACE,
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
@@ -1016,22 +1016,18 @@ class ESPPApp:
         
         timestamp = datetime.now().strftime("%H:%M:%S")
         
-        # Use Column layout for text wrapping
-        entry = ft.Container(
-            content=ft.Column([
-                ft.Text(
-                    f"[{timestamp}] {message}",
-                    size=11,
-                    color=colors.get(type, Colors.TEXT_SECONDARY),
-                    selectable=True,  # Allow copying
-                ),
-            ], spacing=0),
-            padding=ft.padding.only(bottom=2),
+        # Single line entry with wrapping enabled
+        entry = ft.Text(
+            f"[{timestamp}] {message}",
+            size=10,
+            color=colors.get(type, Colors.TEXT_SECONDARY),
+            selectable=True,
+            no_wrap=False,  # Allow text to wrap
         )
         
         self.log_entries.append(entry)
         
-        if len(self.log_entries) > 100:  # Keep more entries
+        if len(self.log_entries) > 100:
             self.log_entries = self.log_entries[-100:]
         
         self.log_column.controls = self.log_entries
@@ -1040,7 +1036,7 @@ class ESPPApp:
             try:
                 self.log_column.update()
             except:
-                pass  # Ignore update errors during rapid logging
+                pass
     
     def _clear_logs(self, e):
         """Clear all logs"""
