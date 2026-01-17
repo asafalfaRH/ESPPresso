@@ -151,7 +151,7 @@ class ESPPApp:
                             border_radius=8,
                         ),
                     ], expand=True),
-                    width=380,
+                    width=450,  # Wider to show full log messages
                     padding=Spacing.LG,
                     bgcolor=Colors.BG_SURFACE,
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
@@ -253,10 +253,18 @@ class ESPPApp:
         
         # Last sync timestamp
         last_sync = "Never"
-        if self.sync_data and hasattr(self.sync_data, 'sync_timestamp') and self.sync_data.sync_timestamp:
-            last_sync = self.sync_data.sync_timestamp[:16].replace("T", " ")  # "2025-01-17 18:00"
-        elif self.sync_data:
-            last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
+        if self.sync_data:
+            ts = getattr(self.sync_data, 'sync_timestamp', None)
+            if ts:
+                # Handle both datetime objects and strings
+                if hasattr(ts, 'strftime'):
+                    last_sync = ts.strftime("%Y-%m-%d %H:%M")
+                elif isinstance(ts, str):
+                    last_sync = ts[:16].replace("T", " ")
+                else:
+                    last_sync = str(ts)[:16]
+            else:
+                last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
         
         return ft.Column([
             # Header
@@ -946,7 +954,7 @@ class ESPPApp:
     # =========================================================================
     
     def _log(self, message: str, type: str = "info"):
-        """Add log entry"""
+        """Add log entry with text wrapping"""
         colors = {
             "success": Colors.SUCCESS,
             "warning": Colors.WARNING,
@@ -956,21 +964,31 @@ class ESPPApp:
         
         timestamp = datetime.now().strftime("%H:%M:%S")
         
-        entry = ft.Row([
-            ft.Text(f"[{timestamp}]", size=11, color=Colors.TEXT_TERTIARY),
-            ft.Container(width=4),
-            ft.Text(message, size=11, color=colors.get(type, Colors.TEXT_SECONDARY)),
-        ])
+        # Use Column layout for text wrapping
+        entry = ft.Container(
+            content=ft.Column([
+                ft.Text(
+                    f"[{timestamp}] {message}",
+                    size=11,
+                    color=colors.get(type, Colors.TEXT_SECONDARY),
+                    selectable=True,  # Allow copying
+                ),
+            ], spacing=0),
+            padding=ft.padding.only(bottom=2),
+        )
         
         self.log_entries.append(entry)
         
-        if len(self.log_entries) > 50:
-            self.log_entries = self.log_entries[-50:]
+        if len(self.log_entries) > 100:  # Keep more entries
+            self.log_entries = self.log_entries[-100:]
         
         self.log_column.controls = self.log_entries
         
         if self.page:
-            self.log_column.update()
+            try:
+                self.log_column.update()
+            except:
+                pass  # Ignore update errors during rapid logging
     
     def _clear_logs(self, e):
         """Clear all logs"""
