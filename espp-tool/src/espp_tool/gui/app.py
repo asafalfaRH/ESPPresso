@@ -134,26 +134,28 @@ class ESPPApp:
                 # Center: Content area
                 self.content_area,
                 
-                # Right: Log viewer - wide enough for full lines
+                # Right: Log viewer - entire area is dark for maximum log space
                 ft.Container(
                     content=ft.Column([
-                        ft.Row([
-                            ft.Text("📜 Activity Log", size=13, weight=ft.FontWeight.W_600, color=Colors.TEXT_SECONDARY),
-                            ft.Container(expand=True),
-                            ft.TextButton("Clear", on_click=self._clear_logs),
-                        ]),
-                        ft.Container(height=4),
+                        # Header row
+                        ft.Container(
+                            content=ft.Row([
+                                ft.Text("📜 Activity Log", size=12, weight=ft.FontWeight.W_600, color=Colors.TEXT_SECONDARY),
+                                ft.Container(expand=True),
+                                ft.TextButton("Clear", on_click=self._clear_logs),
+                            ]),
+                            padding=ft.padding.only(bottom=4),
+                        ),
+                        # Log content - takes all remaining space
                         ft.Container(
                             content=self.log_column,
                             expand=True,
-                            padding=ft.padding.all(8),
-                            bgcolor=Colors.BG_DARK,
-                            border_radius=4,
+                            padding=8,
                         ),
                     ], expand=True, spacing=0),
                     width=520,
-                    padding=ft.padding.only(left=8, right=8, top=8, bottom=8),
-                    bgcolor=Colors.BG_SURFACE,
+                    padding=8,
+                    bgcolor=Colors.BG_DARK,  # Entire panel is dark/black
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
                 ),
             ], expand=True, spacing=0),
