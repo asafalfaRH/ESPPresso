@@ -184,10 +184,10 @@ class ESPPApp:
     def _build_nav_items(self):
         """Build navigation items"""
         items = [
-            (0, "[S]", "Sync", "Extract from EquatePlus"),
-            (1, "[C]", "Calculator", "IBKR Cost Basis"),
-            (2, "[C2]", "Calculator2", "Enhanced Calculator"),
-            (3, "[=]", "Settings", "Configuration"),
+            (0, "📊", "Sync", "Extract from EquatePlus"),
+            (1, "💰", "Calculator", "IBKR Cost Basis"),
+            (2, "🧮", "Calculator2", "Enhanced Calculator"),
+            (3, "⚙️", "Settings", "Configuration"),
         ]
         
         return [self._nav_item(i, icon, title, sub) for i, icon, title, sub in items]
@@ -1122,8 +1122,8 @@ class ESPPApp:
         return ft.Container(
             content=ft.Row([
                 # Copy button
-                ft.IconButton(
-                    content=ft.Text("Copy", size=10),
+                ft.TextButton(
+                    "Copy",
                     tooltip="Copy total cost to clipboard",
                     on_click=on_copy,
                     style=ft.ButtonStyle(bgcolor=Colors.BG_DARK),
