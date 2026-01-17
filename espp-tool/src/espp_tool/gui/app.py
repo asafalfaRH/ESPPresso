@@ -1013,7 +1013,7 @@ class ESPPApp:
             completed_items.append(
                 ft.Container(
                     content=ft.Row([
-                        ft.Icon(ft.icons.CHEVRON_RIGHT, size=16, color=Colors.TEXT_TERTIARY),
+                        ft.Text("▶", size=12, color=Colors.TEXT_TERTIARY),
                         ft.Text(item.get('date', ''), size=13, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
                         ft.Text(f"({account_str})" if account_str else "", size=11, color=Colors.TEXT_TERTIARY),
                         ft.Text(f"{item.get('lots_count', 0)} lots", size=12, color=Colors.TEXT_TERTIARY),
