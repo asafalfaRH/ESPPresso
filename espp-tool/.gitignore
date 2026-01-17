@@ -1,0 +1,73 @@
+# ESPP Tool .gitignore
+
+# User data - NEVER commit this!
+data/*.json
+data/*.csv
+data/*.pdf
+data/*.html
+data/*.xml
+data/equateplus_*
+data/report_*
+data/screenshots/
+
+# Output files with user data
+output/*.xml
+output/*.json
+
+# Keep the data directory
+!data/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Credentials - NEVER commit!
+*.env
+.env.*
+credentials/
+secrets/
+config/ibkr_flex.yaml
+
+# Logs
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db

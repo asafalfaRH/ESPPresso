@@ -1,0 +1,86 @@
+# ESPP Tool Configuration
+# ======================
+# This file contains user-configurable settings.
+# Modify according to your needs.
+
+# ESPP Plan Settings
+espp:
+  # Discount rate for ESPP purchases (15% = 0.15)
+  discount_rate: 0.15
+  
+  # Company stock symbol
+  stock_symbol: "IBM"
+  
+  # Stock exchange
+  exchange: "NYSE"
+  
+  # Currency
+  currency: "USD"
+
+# EquatePlus Settings
+equateplus:
+  # Login URL
+  login_url: "https://www.na.equateplus.com/EquatePlusParticipant2/?login"
+  
+  # Timeout for login (seconds)
+  login_timeout: 300
+  
+  # Show countdown timer during login wait
+  show_countdown: true
+
+# Browser Settings
+browser:
+  # Show browser window (true = visible, false = headless)
+  headless: false
+  
+  # Browser type: chromium, firefox, webkit
+  browser_type: "chromium"
+  
+  # Slow down actions for visibility (milliseconds, 0 = no slowdown)
+  slow_mo: 100
+
+# Safety Settings (DO NOT MODIFY unless you know what you're doing)
+safety:
+  # Read-only mode (blocks all write operations)
+  read_only: true
+  
+  # Blocked URL patterns (tool will stop if navigating to these)
+  blocked_urls:
+    - "*/transact*"
+    - "*/transfer*"
+    - "*/sell*"
+    - "*/withdraw*"
+    - "*/trade*"
+    - "*/order*"
+  
+  # Blocked button texts (tool will never click these)
+  blocked_buttons:
+    - "Place Order"
+    - "Submit"
+    - "Confirm"
+    - "Transfer"
+    - "Sell"
+    - "Buy"
+    - "Execute"
+    - "Proceed"
+
+# Output Settings
+output:
+  # Data directory (relative to project root)
+  data_dir: "data"
+  
+  # Date format for filenames
+  date_format: "%Y-%m-%d"
+  
+  # Decimal precision for display
+  display_precision: 6
+  
+  # Decimal precision for calculations (internal)
+  calculation_precision: 10
+
+# Tax Settings (for reference only - consult a tax advisor)
+tax:
+  # Israeli capital gains tax rate
+  capital_gains_rate: 0.25
+  
+  # Note: This is informational only. Always consult a tax professional.

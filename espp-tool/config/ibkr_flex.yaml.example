@@ -1,0 +1,15 @@
+# IBKR Flex Web Service Configuration
+# 
+# Copy this file to ibkr_flex.yaml and fill in your values:
+#   cp config/ibkr_flex.yaml.example config/ibkr_flex.yaml
+#
+# To get your token and query ID:
+# 1. Login to IBKR Account Management
+# 2. Go to Settings → Reporting → Flex Queries
+# 3. Create a new Flex Query for "Trades" with lot details
+# 4. Generate a Flex Web Service token
+# 5. Copy the token and query ID below
+
+flex_token: "YOUR_FLEX_TOKEN_HERE"
+query_id: "YOUR_QUERY_ID_HERE"
+account_id: "UXXXXXXXX"

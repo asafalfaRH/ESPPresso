@@ -1,0 +1,2500 @@
+"""
+EquatePlus Browser Automation (READ-ONLY)
+=========================================
+
+Semi-automatic browser automation for extracting ESPP data
+from EquatePlus. User must manually complete login with MFA.
+
+CRITICAL: This module operates in READ-ONLY mode and will
+NEVER navigate to transaction pages or click submit buttons.
+"""
+
+import asyncio
+from datetime import datetime, date
+from decimal import Decimal
+from typing import List, Optional, Tuple
+from pathlib import Path
+
+from playwright.async_api import async_playwright, Page, Browser, BrowserContext
+
+from ..models import ESPPPurchase, CalculatedLot, SyncResult
+from ..calculator import FMVCalculator
+from ..exceptions import (
+    BrowserError, 
+    LoginTimeoutError, 
+    DataExtractionError,
+    SafetyError
+)
+from .safety import SafetyGuard, SafetyConfig
+
+
+class EquatePlusReader:
+    """
+    READ-ONLY browser automation for EquatePlus.
+    
+    Flow:
+    1. Opens browser to login page
+    2. User manually logs in (with MFA)
+    3. Tool detects successful login
+    4. Tool navigates to READ-ONLY pages to extract data
+    5. Tool calculates FMV and returns results
+    
+    Safety:
+    - Never navigates to /transact, /transfer, /sell pages
+    - Never clicks Submit, Confirm, Place Order buttons
+    - All actions are logged for audit
+    """
+    
+    # EquatePlus page identifiers
+    LOGIN_URL = "https://www.na.equateplus.com/EquatePlusParticipant2/?login"
+    HOME_INDICATORS = ["IBM Employee Stock Purchase Plan", "Overview", "Dashboard"]
+    
+    def __init__(
+        self,
+        login_url: str = LOGIN_URL,
+        login_timeout: int = 300,
+        headless: bool = False,
+        slow_mo: int = 100,
+        discount_rate: Decimal = Decimal("0.15"),
+    ):
+        """
+        Initialize EquatePlus reader.
+        
+        Args:
+            login_url: URL for EquatePlus login page
+            login_timeout: Seconds to wait for user login (default 5 minutes)
+            headless: Run browser in headless mode (default False for transparency)
+            slow_mo: Slow down operations by this many ms (for visibility)
+            discount_rate: ESPP discount rate for FMV calculation
+        """
+        self.login_url = login_url
+        self.login_timeout = login_timeout
+        self.headless = headless
+        self.slow_mo = slow_mo
+        
+        # Initialize safety guard with strict settings
+        self.safety = SafetyGuard(SafetyConfig(
+            read_only=True,
+            max_navigations=30,
+        ))
+        
+        # Initialize calculator
+        self.calculator = FMVCalculator(discount_rate=discount_rate)
+        
+        # Browser state
+        self.browser: Optional[Browser] = None
+        self.context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+        
+        # Extracted data
+        self.purchases: List[ESPPPurchase] = []
+        self.warnings: List[str] = []
+    
+    async def __aenter__(self):
+        """Async context manager entry."""
+        return self
+    
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        """Async context manager exit - cleanup browser."""
+        await self.close()
+        return False
+    
+    async def close(self):
+        """Close browser and cleanup resources."""
+        if self.page:
+            await self.page.close()
+        if self.context:
+            await self.context.close()
+        if self.browser:
+            await self.browser.close()
+    
+    async def start_browser(self) -> None:
+        """Start browser and navigate to login page."""
+        playwright = await async_playwright().start()
+        
+        self.browser = await playwright.chromium.launch(
+            headless=self.headless,
+            slow_mo=self.slow_mo,
+        )
+        
+        self.context = await self.browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            locale="en-US",
+        )
+        
+        self.page = await self.context.new_page()
+        
+        # Safety check before navigation
+        self.safety.safe_navigate(self.page, self.login_url)
+        await self.page.goto(self.login_url)
+    
+    async def wait_for_login(
+        self, 
+        on_countdown: Optional[callable] = None
+    ) -> bool:
+        """
+        Wait for user to complete login.
+        
+        Args:
+            on_countdown: Callback function for countdown display (receives seconds_remaining)
+            
+        Returns:
+            True if login successful
+            
+        Raises:
+            LoginTimeoutError: If timeout exceeded
+        """
+        start_time = datetime.now()
+        
+        while True:
+            elapsed = (datetime.now() - start_time).total_seconds()
+            remaining = self.login_timeout - int(elapsed)
+            
+            if remaining <= 0:
+                raise LoginTimeoutError(self.login_timeout)
+            
+            # Call countdown callback if provided
+            if on_countdown:
+                on_countdown(remaining)
+            
+            # Check if we're past login page
+            if await self._is_logged_in():
+                return True
+            
+            # Wait before checking again
+            await asyncio.sleep(1)
+    
+    async def _is_logged_in(self) -> bool:
+        """Check if user has successfully logged in."""
+        try:
+            # Check URL - should not be on login page
+            current_url = self.page.url
+            if "login" in current_url.lower():
+                return False
+            
+            # Check for home page indicators
+            page_content = await self.page.content()
+            for indicator in self.HOME_INDICATORS:
+                if indicator in page_content:
+                    return True
+            
+            return False
+        except Exception:
+            return False
+    
+    async def extract_purchase_data(self) -> List[ESPPPurchase]:
+        """
+        Extract ESPP purchase data from EquatePlus.
+        
+        This method navigates through READ-ONLY pages to extract
+        purchase history data.
+        
+        Returns:
+            List of ESPPPurchase objects
+            
+        Raises:
+            DataExtractionError: If data extraction fails
+            SafetyError: If safety violation detected
+        """
+        self.purchases = []
+        
+        try:
+            # Wait for page to fully load
+            await self.page.wait_for_load_state("networkidle")
+            await asyncio.sleep(2)  # Extra wait for dynamic content
+            
+            # Take debug screenshot
+            debug_path = Path("data/debug_after_login.png")
+            debug_path.parent.mkdir(parents=True, exist_ok=True)
+            await self.page.screenshot(path=str(debug_path))
+            self.warnings.append(f"Debug screenshot saved: {debug_path}")
+            
+            # Save page content for debugging
+            content = await self.page.content()
+            content_path = Path("data/debug_page_content.html")
+            content_path.write_text(content, encoding='utf-8')
+            self.warnings.append(f"Page content saved: {content_path}")
+            
+            # Step 1: Try to find IBM ESPP section on main page
+            await self._extract_from_main_page()
+            
+            # Step 2: Navigate to plan details if needed
+            if not self.purchases:
+                await self._navigate_to_plan_details()
+                await self._extract_from_current_page()
+            
+            # Step 3: Try shares details page
+            if not self.purchases:
+                await self._navigate_to_shares_details()
+            
+            return self.purchases
+            
+        except SafetyError:
+            # Re-raise safety errors
+            raise
+        except Exception as e:
+            self.warnings.append(f"Extraction error: {str(e)}")
+            # Don't raise - return what we have
+            return self.purchases
+    
+    async def _extract_from_main_page(self) -> None:
+        """
+        Extract ESPP purchase data from EquatePlus.
+        
+        Flow:
+        1. From Overview page, click "Plan details" button
+        2. On Plan Details page, click "See more" to expand Shares table
+        3. Extract purchase data from the expanded table
+        
+        Table columns:
+        Participation | Allocation date | Quantity | Purchase FMV | Purchase price | ...
+        
+        IMPORTANT: EquatePlus already provides FMV! We extract it directly.
+        """
+        try:
+            # Wait for SPA content to fully load
+            await asyncio.sleep(3)
+            
+            page_text = await self.page.inner_text("body")
+            self.warnings.append(f"Overview page text length: {len(page_text)} chars")
+            
+            # Save initial page text for debugging
+            Path("data/debug_initial_text.txt").write_text(page_text, encoding='utf-8')
+            self.warnings.append("Saved: data/debug_initial_text.txt")
+            
+            # Step 1: Click "Plan details" to navigate to Plan Details page
+            plan_details_clicked = await self._click_plan_details()
+            
+            if plan_details_clicked:
+                # Wait for Plan Details page to load
+                await asyncio.sleep(3)
+                
+                # Take screenshot of Plan Details page
+                await self.page.screenshot(path="data/debug_plan_details.png")
+                self.warnings.append("Screenshot: data/debug_plan_details.png")
+                
+                # Save Plan Details page text
+                plan_details_text = await self.page.inner_text("body")
+                Path("data/debug_plan_details_text.txt").write_text(plan_details_text, encoding='utf-8')
+                self.warnings.append(f"Plan Details page text: {len(plan_details_text)} chars")
+            
+            # Step 2: Click "See more" to expand the Shares table
+            see_more_clicked = await self._click_see_more()
+            
+            if see_more_clicked:
+                # Wait for table to expand
+                await asyncio.sleep(2)
+                
+                # Take screenshot after expanding
+                await self.page.screenshot(path="data/debug_after_see_more.png")
+                self.warnings.append("Screenshot: data/debug_after_see_more.png")
+                
+                # Save expanded page text
+                expanded_text = await self.page.inner_text("body")
+                Path("data/debug_expanded_text.txt").write_text(expanded_text, encoding='utf-8')
+                self.warnings.append(f"Expanded page text: {len(expanded_text)} chars")
+            
+            # Step 3: Extract from the expanded table (current shares with FMV)
+            await self._extract_from_shares_table()
+            
+            # Step 4: ALWAYS try archived section for full purchase history
+            # The Purchase Cycles table has all historical data with Contribution dates
+            # The Archive table has transacted quantities
+            await self._try_archived_section()
+            
+            # Step 5: Try CSV download if available
+            await self._try_csv_download()
+            
+            # Step 6: If still no purchases, try text-based extraction as fallback
+            if not self.purchases:
+                page_text = await self.page.inner_text("body")
+                self._extract_purchase_shares_from_text(page_text)
+                    
+        except Exception as e:
+            self.warnings.append(f"Main page extraction error: {str(e)}")
+    
+    async def _try_archived_section(self) -> None:
+        """
+        Extract from Purchase History and Archive sections.
+        
+        PURCHASE CYCLES table (after "Show purchase history") has full data:
+        - Contribution date | Status | Contribution amount | Purchase price | Purchased shares
+        - Has pagination (1234) for multiple pages
+        """
+        try:
+            # Step 1: Click "Show purchase history" to expand PURCHASE CYCLES table
+            element = await self.page.query_selector("text='Show purchase history'")
+            if not element:
+                element = await self.page.query_selector("text=Show purchase history")
+            
+            if element:
+                self.warnings.append("Clicking 'Show purchase history'")
+                await element.click()
+                await asyncio.sleep(3)
+                
+                await self.page.screenshot(path="data/debug_purchase_history.png")
+                self.warnings.append("Screenshot: data/debug_purchase_history.png")
+                
+                page_text = await self.page.inner_text("body")
+                Path("data/debug_purchase_history_text.txt").write_text(page_text, encoding='utf-8')
+                self.warnings.append(f"Purchase history: {len(page_text)} chars")
+                
+                # Extract from PURCHASE CYCLES table (has dates, prices, quantities!)
+                await self._extract_from_purchase_cycles_table()
+                
+                # Handle pagination (pages: 1234)
+                await self._handle_purchase_cycles_pagination()
+            
+            # Step 2: Also check Archive for transacted quantities
+            archive_element = await self.page.query_selector("text='Open Archive'")
+            if not archive_element:
+                archive_element = await self.page.query_selector("text=Open Archive")
+            
+            if archive_element:
+                self.warnings.append("Clicking 'Open Archive'")
+                await archive_element.click()
+                await asyncio.sleep(3)
+                
+                await self.page.screenshot(path="data/debug_archived.png")
+                self.warnings.append("Screenshot: data/debug_archived.png")
+                
+                # Extract archive data with pagination
+                await self._extract_archive_with_pagination()
+                
+                # Save final archived text
+                archived_text = await self.page.inner_text("body")
+                Path("data/debug_archived_text.txt").write_text(archived_text, encoding='utf-8')
+                self.warnings.append(f"Archived page: {len(archived_text)} chars")
+                
+                # SKIP CSV download - CSV uses Contribution dates (trans=0)
+                # We already have better data from table pagination (Allocation dates with trans values)
+                # await self._try_archived_csv_download()
+                
+                # Cross-reference with purchases to add transacted quantities
+                self._cross_reference_with_archive()
+                    
+        except Exception as e:
+            self.warnings.append(f"History/Archive error: {str(e)}")
+    
+    async def _extract_archive_with_pagination(self) -> None:
+        """
+        Extract transacted entries from Archive table with pagination.
+        
+        Archive table columns:
+        Plan | Instrument | Allocation date | Allocation quantity | Transacted quantity | Archive status
+        
+        Pagination buttons: 1 2 3 4 (at bottom of table)
+        """
+        import re
+        
+        try:
+            # Initialize archive data list
+            if not hasattr(self, 'archive_data'):
+                self.archive_data = []
+            
+            page_num = 1
+            max_pages = 10  # Safety limit
+            
+            while page_num <= max_pages:
+                self.warnings.append(f"Archive page {page_num}: extracting...")
+                
+                # Get current page text
+                page_text = await self.page.inner_text("body")
+                
+                # Parse archive entries from current page
+                entries_found = self._parse_archive_page_text(page_text)
+                self.warnings.append(f"Archive page {page_num}: found {entries_found} entries")
+                
+                if entries_found == 0 and page_num > 1:
+                    # No new entries, probably reached the end
+                    break
+                
+                # Try to click next page button
+                next_page = page_num + 1
+                next_clicked = await self._click_archive_page(next_page)
+                
+                if not next_clicked:
+                    self.warnings.append(f"Archive: no page {next_page}, pagination complete")
+                    break
+                
+                page_num += 1
+                await asyncio.sleep(2)  # Wait for page to load
+            
+            self.warnings.append(f"Archive pagination complete: {len(self.archive_data)} total entries")
+            
+        except Exception as e:
+            self.warnings.append(f"Archive pagination error: {str(e)[:50]}")
+    
+    def _parse_archive_page_text(self, page_text: str) -> int:
+        """
+        Parse archive entries from page text.
+        
+        Example line (from table):
+        "IBM Employees Stock Purchase Plan...Purchase Shares	1 בדצמ׳ 2025	10.39989	10.39989	Distributed"
+        
+        Returns: number of new entries found
+        """
+        import re
+        
+        entries_before = len(self.archive_data)
+        
+        # Split into lines
+        lines = page_text.split('\n')
+        
+        for line in lines:
+            # Skip non-archive lines
+            if 'Distributed' not in line:
+                continue
+            if 'Purchase Shares' not in line:
+                continue
+            
+            # Try to extract: date, allocation qty, transacted qty
+            date_match = re.search(r'(\d{1,2}\s+ב[א-ת]+׳?\s+\d{4})', line)
+            if not date_match:
+                continue
+            
+            archive_date = self._parse_hebrew_date(date_match.group(1))
+            if not archive_date:
+                continue
+            
+            # Find decimal numbers (allocation qty and transacted qty)
+            numbers = re.findall(r'(\d+\.\d+)', line)
+            
+            if len(numbers) >= 2:
+                alloc_qty = Decimal(numbers[0])
+                transact_qty = Decimal(numbers[1])
+                
+                # Check for duplicates
+                is_duplicate = any(
+                    e['date'] == archive_date and abs(e['allocation_quantity'] - alloc_qty) < Decimal("0.001")
+                    for e in self.archive_data
+                )
+                
+                if not is_duplicate:
+                    self.archive_data.append({
+                        'date': archive_date,
+                        'allocation_quantity': alloc_qty,
+                        'transacted_quantity': transact_qty,
+                    })
+        
+        return len(self.archive_data) - entries_before
+    
+    async def _click_archive_page(self, page_num: int) -> bool:
+        """
+        Click a specific page number in Archive pagination.
+        
+        IMPORTANT: There are TWO pagination sections on the page:
+        1. Purchase Cycles pagination (FIRST "1234")
+        2. Archive pagination (SECOND "1234")
+        
+        We need to click the SECOND one (Archive).
+        
+        Returns: True if clicked successfully, False otherwise
+        """
+        try:
+            # Wait for any loading to complete
+            await asyncio.sleep(1)
+            
+            # Find ALL elements with the page number
+            all_page_buttons = await self.page.query_selector_all(f"text='{page_num}'")
+            
+            if not all_page_buttons:
+                all_page_buttons = await self.page.query_selector_all(f"text={page_num}")
+            
+            self.warnings.append(f"Archive page {page_num}: found {len(all_page_buttons)} total '{page_num}' elements")
+            
+            # Filter to only those that are exactly the page number
+            valid_buttons = []
+            for elem in all_page_buttons:
+                try:
+                    elem_text = (await elem.inner_text()).strip()
+                    if elem_text == str(page_num):
+                        is_visible = await elem.is_visible()
+                        if is_visible:
+                            valid_buttons.append(elem)
+                except:
+                    continue
+            
+            self.warnings.append(f"Archive page {page_num}: {len(valid_buttons)} visible buttons with exact text")
+            
+            if len(valid_buttons) >= 2:
+                # Click the SECOND one (Archive pagination, not Purchase Cycles)
+                elem = valid_buttons[1]  # Index 1 = second button
+                self.warnings.append(f"Clicking Archive page {page_num} (2nd button)")
+                
+                await elem.scroll_into_view_if_needed()
+                await asyncio.sleep(0.5)
+                await elem.click()
+                await asyncio.sleep(3)
+                
+                # Save debug files
+                await self.page.screenshot(path=f"data/debug_archive_page{page_num}.png")
+                page_text = await self.page.inner_text("body")
+                Path(f"data/debug_archive_page{page_num}_text.txt").write_text(page_text, encoding='utf-8')
+                
+                return True
+            
+            elif len(valid_buttons) == 1:
+                # Only one button, might be Archive only
+                elem = valid_buttons[0]
+                self.warnings.append(f"Clicking Archive page {page_num} (only button)")
+                
+                await elem.scroll_into_view_if_needed()
+                await asyncio.sleep(0.5)
+                await elem.click()
+                await asyncio.sleep(3)
+                
+                return True
+            
+            self.warnings.append(f"Archive page {page_num}: no valid button found")
+            return False
+            
+        except Exception as e:
+            self.warnings.append(f"Archive page click error: {str(e)[:50]}")
+            return False
+    
+    async def _try_archived_csv_download(self) -> None:
+        """Download the Archived section CSV."""
+        try:
+            download_path = Path("data")
+            
+            # Look for download button in Archive section
+            download_selectors = [
+                "button[aria-label*='Download']",
+                "button[class*='download']",
+                "[aria-label*='Download']",
+                "[title*='Download']",
+            ]
+            
+            for selector in download_selectors:
+                try:
+                    elements = await self.page.query_selector_all(selector)
+                    for elem in elements:
+                        try:
+                            aria_label = await elem.get_attribute("aria-label") or ""
+                            
+                            if 'download' in aria_label.lower():
+                                self.warnings.append(f"Clicking Archive download: {aria_label[:30]}")
+                                
+                                async with self.page.expect_download(timeout=10000) as download_info:
+                                    await elem.click()
+                                    download = await download_info.value
+                                    
+                                    filename = "Archive_" + (download.suggested_filename or "export.csv")
+                                    save_path = download_path / filename
+                                    await download.save_as(str(save_path))
+                                    
+                                    self.warnings.append(f"✓ Archive CSV downloaded: {save_path}")
+                                    
+                                    # Parse the archive CSV
+                                    await self._parse_archive_csv(save_path)
+                                    return
+                                    
+                        except Exception as e:
+                            continue
+                except:
+                    continue
+                    
+        except Exception as e:
+            self.warnings.append(f"Archive CSV download error: {str(e)[:40]}")
+    
+    async def _parse_archive_csv(self, csv_path: Path) -> None:
+        """Parse the Archive CSV to get transacted quantities."""
+        import csv
+        
+        try:
+            # Store archive data for cross-referencing
+            self.archive_data = []
+            
+            with open(csv_path, 'r', encoding='utf-8-sig') as f:
+                reader = csv.DictReader(f)
+                
+                self.warnings.append(f"Archive CSV columns: {list(reader.fieldnames)[:5]}...")
+                
+                for row in reader:
+                    try:
+                        # Look for date and transacted quantity columns
+                        date_col = None
+                        alloc_qty_col = None
+                        transact_qty_col = None
+                        
+                        for col in row.keys():
+                            col_lower = col.lower()
+                            if 'allocation date' in col_lower or 'date' in col_lower:
+                                date_col = col
+                            elif 'allocation quantity' in col_lower or 'alloc' in col_lower and 'qty' in col_lower:
+                                alloc_qty_col = col
+                            elif 'transacted' in col_lower or 'transact' in col_lower:
+                                transact_qty_col = col
+                        
+                        if date_col:
+                            date_str = row.get(date_col, '')
+                            alloc_qty = row.get(alloc_qty_col, '0') if alloc_qty_col else '0'
+                            transact_qty = row.get(transact_qty_col, '0') if transact_qty_col else '0'
+                            
+                            # Parse date
+                            archive_date = self._parse_hebrew_date(date_str)
+                            
+                            if archive_date:
+                                alloc_qty_dec = Decimal(alloc_qty.replace(',', '').strip() or '0')
+                                transact_qty_dec = Decimal(transact_qty.replace(',', '').strip() or '0')
+                                
+                                # Check for duplicate before adding
+                                # CSV uses Contribution dates, table uses Allocation dates
+                                # If we already have better data from table, don't overwrite
+                                is_duplicate = any(
+                                    e['date'] == archive_date and abs(e['allocation_quantity'] - alloc_qty_dec) < Decimal("0.001")
+                                    for e in self.archive_data
+                                )
+                                
+                                if not is_duplicate:
+                                    self.archive_data.append({
+                                        'date': archive_date,
+                                        'allocation_quantity': alloc_qty_dec,
+                                        'transacted_quantity': transact_qty_dec,
+                                    })
+                                
+                    except Exception as e:
+                        continue
+            
+            self.warnings.append(f"Archive CSV: {len(self.archive_data)} total entries")
+            
+            # The CSV doesn't have transacted quantities - need to parse from table text
+            await self._parse_archive_table_for_transacted()
+            
+        except Exception as e:
+            self.warnings.append(f"Archive CSV parse error: {str(e)[:40]}")
+    
+    async def _parse_archive_table_for_transacted(self) -> None:
+        """
+        Parse the Archive table text to get transacted quantities AND
+        the Current Shares table for allocation dates with FMV.
+        
+        Current Shares table (after "See more"):
+        Participation | Allocation date | Quantity | Purchase FMV | Purchase price | ...
+        
+        Archive table:
+        Plan | Instrument | Allocation date | Allocation quantity | Transacted quantity | Archive status
+        """
+        import re
+        
+        try:
+            # Read the saved archive text
+            archive_text_file = Path("data/debug_archived_text.txt")
+            if not archive_text_file.exists():
+                self.warnings.append("No archive text file to parse")
+                return
+            
+            archive_text = archive_text_file.read_text(encoding='utf-8')
+            
+            # DON'T reset archive_data if we already have entries from pagination!
+            # Only initialize if it doesn't exist
+            if not hasattr(self, 'archive_data') or self.archive_data is None:
+                self.archive_data = []
+            
+            entries_before = len(self.archive_data)
+            self.warnings.append(f"Archive text parsing (existing entries: {entries_before})")
+            
+            # First, parse the Current Shares table for FMV data (still held)
+            # The format is: "\t31 בדצמ׳ 2025\t0.08135\t$ 298.86\t$ 254.04"
+            # Pattern: date qty $ fmv $ price (using [$] character class)
+            current_shares_pattern = r'(\d{1,2}\s+ב[א-ת]+׳?\s+\d{4})\s+(\d+\.\d+)\s+[$]\s*([\d,.]+)\s+[$]\s*([\d,.]+)'
+            current_matches = re.findall(current_shares_pattern, archive_text)
+            
+            self.warnings.append(f"Current shares pattern matches: {len(current_matches)}")
+            
+            for match in current_matches:
+                try:
+                    date_str, qty_str, fmv_str, price_str = match
+                    alloc_date = self._parse_hebrew_date(date_str)
+                    fmv_val = Decimal(fmv_str.replace(',', ''))
+                    price_val = Decimal(price_str.replace(',', ''))
+                    qty_val = Decimal(qty_str)
+                    
+                    if alloc_date and price_val > 100:  # Filter valid prices
+                        # Check if purchase already exists
+                        existing = None
+                        for p in self.purchases:
+                            if p.acquisition_date == alloc_date and abs(p.quantity - qty_val) < Decimal("0.001"):
+                                existing = p
+                                break
+                        
+                        if existing:
+                            # Update existing with FMV
+                            existing.fmv_per_share = fmv_val
+                            if existing.purchase_price == 0:
+                                existing.purchase_price = price_val
+                            self.warnings.append(f"✓ Updated current: {alloc_date}, FMV=${fmv_val}")
+                        else:
+                            # Create new purchase from current shares
+                            # These are shares still held (not yet transacted)
+                            new_purchase = ESPPPurchase(
+                                acquisition_date=alloc_date,
+                                purchase_price=price_val,
+                                quantity=qty_val,
+                                fmv_per_share=fmv_val,
+                                status="Current/Held",
+                                transacted_quantity=Decimal("0"),
+                                remaining_quantity=qty_val,
+                            )
+                            self.purchases.append(new_purchase)
+                            self.warnings.append(f"✓ NEW current share: {alloc_date}, qty={qty_val}, FMV=${fmv_val}, price=${price_val}")
+                except Exception as e:
+                    self.warnings.append(f"Current share parse error: {str(e)[:50]}")
+                    continue
+            
+            # Then parse Archive table for transacted data
+            lines = archive_text.split('\n')
+            
+            for line in lines:
+                # Skip non-data lines
+                if 'Distributed' not in line:
+                    continue
+                if 'Purchase Shares' not in line:
+                    continue
+                
+                # Try to extract date, quantities
+                date_match = re.search(r'(\d{1,2}\s+ב[א-ת]+׳?\s+\d{4})', line)
+                if not date_match:
+                    continue
+                
+                archive_date = self._parse_hebrew_date(date_match.group(1))
+                if not archive_date:
+                    continue
+                
+                # Find all decimal numbers in the line
+                numbers = re.findall(r'(\d+\.\d+)', line)
+                
+                if len(numbers) >= 2:
+                    alloc_qty = Decimal(numbers[0])
+                    transact_qty = Decimal(numbers[1])
+                    
+                    # Check for duplicates before adding
+                    is_duplicate = any(
+                        e['date'] == archive_date and abs(e['allocation_quantity'] - alloc_qty) < Decimal("0.001")
+                        for e in self.archive_data
+                    )
+                    
+                    if not is_duplicate:
+                        self.archive_data.append({
+                            'date': archive_date,
+                            'allocation_quantity': alloc_qty,
+                            'transacted_quantity': transact_qty,
+                        })
+                        self.warnings.append(f"Archive text: {archive_date}, alloc={alloc_qty}, trans={transact_qty}")
+            
+            new_entries = len(self.archive_data) - entries_before
+            self.warnings.append(f"Archive text parsed: {new_entries} new entries (total: {len(self.archive_data)})")
+            
+        except Exception as e:
+            self.warnings.append(f"Archive table parse error: {str(e)[:40]}")
+    
+    def _cross_reference_with_archive(self) -> None:
+        """
+        Cross-reference purchases with archive data to add transacted quantities.
+        
+        Note: Archive TABLE uses ALLOCATION dates, CSV uses CONTRIBUTION dates.
+        These can differ by several days for the same purchase.
+        
+        Strategy: PRIORITIZE archive entries with trans > 0 over entries with trans = 0
+        """
+        from datetime import timedelta
+        
+        if not hasattr(self, 'archive_data') or not self.archive_data:
+            self.warnings.append("No archive data to cross-reference")
+            return
+        
+        # Sort archive_data to prioritize entries with non-zero transacted values
+        # This ensures we match good data (from table) before bad data (from CSV)
+        sorted_archive = sorted(
+            enumerate(self.archive_data),
+            key=lambda x: (0 if x[1]['transacted_quantity'] > 0 else 1, x[0])
+        )
+        
+        self.warnings.append(f"Archive entries with trans>0: {sum(1 for e in self.archive_data if e['transacted_quantity'] > 0)}")
+        
+        matched = 0
+        used_archive_indices = set()
+        
+        for purchase in self.purchases:
+            if purchase.transacted_quantity is not None and purchase.transacted_quantity > 0:
+                continue  # Already has valid transacted data
+            
+            best_match = None
+            best_match_idx = None
+            
+            for idx, archive_entry in sorted_archive:
+                if idx in used_archive_indices:
+                    continue
+                
+                archive_date = archive_entry['date']
+                archive_qty = archive_entry['allocation_quantity']
+                archive_trans = archive_entry['transacted_quantity']
+                
+                # Check quantity match (within 0.1%)
+                qty_diff = abs(purchase.quantity - archive_qty)
+                qty_match = qty_diff < purchase.quantity * Decimal("0.001")
+                
+                # Check date proximity
+                date_diff = abs((purchase.acquisition_date - archive_date).days)
+                exact_date = purchase.acquisition_date == archive_date
+                close_date = date_diff <= 7
+                
+                # Scoring: prioritize entries with actual transacted data
+                # trans>0 bonus = 1000, exact date = 100, qty match = 50, close date = 10
+                score = 0
+                if archive_trans > 0:
+                    score += 1000  # Big bonus for having actual transacted data
+                if exact_date:
+                    score += 100
+                if qty_match:
+                    score += 50
+                if close_date and not exact_date:
+                    score += 10
+                
+                # Must have at least qty match OR exact date
+                if qty_match or exact_date:
+                    if best_match is None or score > best_match[0]:
+                        best_match = (score, archive_entry, idx)
+                        best_match_idx = idx
+            
+            if best_match:
+                score, archive_entry, idx = best_match
+                purchase.transacted_quantity = archive_entry['transacted_quantity']
+                purchase.remaining_quantity = purchase.quantity - archive_entry['transacted_quantity']
+                used_archive_indices.add(idx)
+                matched += 1
+                
+                has_trans = "✓" if archive_entry['transacted_quantity'] > 0 else "✗"
+                self.warnings.append(
+                    f"{has_trans} Match: {purchase.acquisition_date} ↔ {archive_entry['date']}: "
+                    f"trans={purchase.transacted_quantity}"
+                )
+        
+        self.warnings.append(f"Cross-referenced {matched}/{len(self.purchases)} purchases")
+    
+    async def _extract_from_purchase_cycles_table(self) -> None:
+        """
+        Extract from PURCHASE CYCLES table which has full price data.
+        
+        Table format (tab-separated, may span multiple lines):
+        "1 באוק׳ 2025	Allocated	$ 1,522.88	$ 1,522.88	$ 240.87	6.32241"
+        
+        Columns:
+        - Contribution date
+        - Status (Allocated)
+        - Contribution amount
+        - Amount available
+        - Purchase price (in $100-$300 range) ← THIS IS THE PRICE WE NEED
+        - Purchased shares (decimal like 6.32241)
+        """
+        import re
+        
+        try:
+            page_text = await self.page.inner_text("body")
+            
+            # The text is formatted with tabs and newlines mixed
+            # Join all text and look for the pattern:
+            # "Date Allocated $amount $amount $price quantity"
+            
+            # Find all "Allocated" entries with surrounding context
+            # Pattern: Hebrew date + "Allocated" + dollar amounts + quantity
+            pattern = r'(\d{1,2}\s+ב[א-ת]+׳?\s+\d{4})\s+Allocated\s+\$\s*([\d,]+\.?\d*)\s*\$?\s*([\d,]+\.?\d*)\s*\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            
+            matches = re.findall(pattern, page_text.replace('\n', ' ').replace('\t', ' '))
+            
+            self.warnings.append(f"Found {len(matches)} purchase cycle matches")
+            
+            for match in matches:
+                try:
+                    date_str, contrib1, contrib2, price_str, qty_str = match
+                    
+                    # Parse date
+                    acquisition_date = self._parse_hebrew_date(date_str)
+                    if not acquisition_date:
+                        continue
+                    
+                    # Price is the third dollar amount (contribution, available, PRICE)
+                    purchase_price = Decimal(price_str.replace(',', ''))
+                    quantity = Decimal(qty_str)
+                    
+                    # Validate price is in expected range ($100-$500)
+                    if not (Decimal("100") < purchase_price < Decimal("500")):
+                        self.warnings.append(f"Skipping invalid price: ${purchase_price}")
+                        continue
+                    
+                    # Check for duplicates
+                    is_duplicate = any(
+                        p.acquisition_date == acquisition_date and 
+                        abs(p.quantity - quantity) < Decimal("0.001")
+                        for p in self.purchases
+                    )
+                    
+                    if not is_duplicate:
+                        purchase = ESPPPurchase(
+                            acquisition_date=acquisition_date,
+                            purchase_price=purchase_price,
+                            quantity=quantity,
+                            status="Allocated (Purchase Cycles)",
+                        )
+                        self.purchases.append(purchase)
+                        self.warnings.append(f"✓ Purchase cycle: {acquisition_date}, qty={quantity}, price=${purchase_price}")
+                        
+                except Exception as e:
+                    self.warnings.append(f"Match parse error: {str(e)[:30]}")
+                    continue
+            
+        except Exception as e:
+            self.warnings.append(f"Purchase cycles error: {str(e)[:50]}")
+    
+    def _parse_purchase_cycle_line(self, line: str) -> Optional[ESPPPurchase]:
+        """
+        Parse a purchase cycle line.
+        
+        Example: "1 באוק׳ 2025	Allocated	$ 1,522.88	$ 1,522.88	$ 240.87	6.32241"
+        """
+        import re
+        
+        try:
+            # Extract date
+            acquisition_date = self._parse_hebrew_date(line)
+            if not acquisition_date:
+                return None
+            
+            # Find all dollar amounts (contribution, available, price)
+            dollar_amounts = re.findall(r'\$\s*([\d,]+\.?\d*)', line)
+            dollar_amounts = [Decimal(a.replace(',', '')) for a in dollar_amounts if a]
+            
+            if len(dollar_amounts) < 2:
+                return None
+            
+            # Find purchase price ($100-$500 range for IBM)
+            purchase_price = None
+            for amount in dollar_amounts:
+                if Decimal("100") < amount < Decimal("500"):
+                    purchase_price = amount
+                    break
+            
+            if not purchase_price:
+                return None
+            
+            # Find quantity (decimal number, not a dollar amount)
+            all_decimals = re.findall(r'(\d+\.\d{2,})', line)
+            quantity = None
+            for num_str in all_decimals:
+                try:
+                    val = Decimal(num_str)
+                    # Quantity is typically 0.1 to 20 range
+                    if Decimal("0.01") < val < Decimal("50") and val not in dollar_amounts:
+                        quantity = val
+                        break
+                except:
+                    continue
+            
+            if not quantity:
+                return None
+            
+            return ESPPPurchase(
+                acquisition_date=acquisition_date,
+                purchase_price=purchase_price,
+                quantity=quantity,
+                status="Allocated (Purchase Cycles)",
+            )
+            
+        except Exception as e:
+            return None
+    
+    async def _handle_purchase_cycles_pagination(self) -> None:
+        """Handle pagination in Purchase Cycles (pages: 1234)."""
+        try:
+            previous_count = len(self.purchases)
+            
+            for page_num in range(2, 10):  # Try pages 2-9
+                try:
+                    # Wait for any previous page change to settle
+                    await asyncio.sleep(1)
+                    
+                    # Look for page number - be more specific
+                    # The pagination is like "1234" where each number is clickable
+                    page_btn = None
+                    
+                    # Try to find the exact page number link
+                    all_elements = await self.page.query_selector_all("a, button, span")
+                    for elem in all_elements:
+                        try:
+                            text = await elem.inner_text()
+                            # Must be exactly the page number
+                            if text.strip() == str(page_num):
+                                # Check if it's clickable (not the current page)
+                                class_name = await elem.get_attribute("class") or ""
+                                if "active" not in class_name.lower() and "current" not in class_name.lower():
+                                    page_btn = elem
+                                    break
+                        except:
+                            continue
+                    
+                    if page_btn:
+                        self.warnings.append(f"Clicking page {page_num}")
+                        await page_btn.click()
+                        await asyncio.sleep(2)
+                        
+                        # Save page text for debugging
+                        page_text = await self.page.inner_text("body")
+                        Path(f"data/debug_page{page_num}_text.txt").write_text(page_text, encoding='utf-8')
+                        
+                        # Extract from this page
+                        before_extract = len(self.purchases)
+                        await self._extract_from_purchase_cycles_table()
+                        after_extract = len(self.purchases)
+                        
+                        self.warnings.append(f"Page {page_num}: added {after_extract - before_extract} new entries")
+                    else:
+                        self.warnings.append(f"No more pages after {page_num - 1}")
+                        break
+                        
+                except Exception as e:
+                    self.warnings.append(f"Page {page_num} error: {str(e)[:30]}")
+                    break
+            
+            self.warnings.append(f"Total purchases after pagination: {len(self.purchases)}")
+                    
+        except Exception as e:
+            self.warnings.append(f"Pagination error: {str(e)[:40]}")
+    
+    async def _handle_pagination(self, max_pages: int = 5) -> None:
+        """Handle pagination to get all historical purchases."""
+        try:
+            page_num = 1
+            
+            while page_num < max_pages:
+                # Look for "Next" or pagination controls
+                next_selectors = [
+                    "text=Next",
+                    "button:has-text('Next')",
+                    "a:has-text('Next')",
+                    "[aria-label='Next page']",
+                    "[class*='next']",
+                    "[class*='pagination'] button:last-child",
+                ]
+                
+                next_found = False
+                for selector in next_selectors:
+                    try:
+                        next_btn = await self.page.query_selector(selector)
+                        if next_btn:
+                            # Check if button is disabled
+                            is_disabled = await next_btn.get_attribute("disabled")
+                            if is_disabled:
+                                self.warnings.append("Next button disabled - end of pages")
+                                return
+                            
+                            self.warnings.append(f"Clicking Next page ({page_num + 1})")
+                            await next_btn.click()
+                            await asyncio.sleep(2)
+                            
+                            # Extract from this page
+                            await self._extract_from_shares_table()
+                            
+                            page_num += 1
+                            next_found = True
+                            break
+                    except:
+                        continue
+                
+                if not next_found:
+                    break
+                    
+        except Exception as e:
+            self.warnings.append(f"Pagination error: {str(e)}")
+    
+    async def _try_csv_download(self) -> None:
+        """
+        Try to find and click CSV download icon/button.
+        The icon looks like a spreadsheet with download arrow.
+        """
+        try:
+            # Setup download handling
+            download_path = Path("data")
+            download_path.mkdir(parents=True, exist_ok=True)
+            
+            # Look for download icons/buttons - various selectors
+            download_selectors = [
+                # Icon-based selectors
+                "svg[class*='download']",
+                "svg[class*='export']",
+                "[class*='download-icon']",
+                "[class*='export-icon']",
+                "[class*='csv']",
+                # Button/link with download icon
+                "button[aria-label*='download' i]",
+                "button[aria-label*='export' i]",
+                "a[aria-label*='download' i]",
+                "a[aria-label*='export' i]",
+                "[title*='download' i]",
+                "[title*='export' i]",
+                "[title*='CSV' i]",
+                # Generic icon buttons near tables
+                "button svg",
+                "a svg",
+                # Look for specific icon patterns
+                "[class*='icon'][class*='file']",
+                "[class*='spreadsheet']",
+            ]
+            
+            for selector in download_selectors:
+                try:
+                    elements = await self.page.query_selector_all(selector)
+                    for elem in elements:
+                        try:
+                            # Check if this looks like a download button
+                            parent = await elem.evaluate_handle("el => el.parentElement")
+                            parent_text = await parent.inner_text() if parent else ""
+                            
+                            # Get element attributes
+                            aria_label = await elem.get_attribute("aria-label") or ""
+                            title = await elem.get_attribute("title") or ""
+                            class_name = await elem.get_attribute("class") or ""
+                            
+                            # Log what we found
+                            self.warnings.append(f"Found element: {selector}, aria={aria_label[:30]}, title={title[:30]}, class={class_name[:30]}")
+                            
+                            # If it looks like a download, try clicking
+                            if any(kw in (aria_label + title + class_name + parent_text).lower() 
+                                   for kw in ['download', 'export', 'csv', 'excel']):
+                                self.warnings.append(f"Clicking download: {selector}")
+                                
+                                # Setup download listener
+                                async with self.page.expect_download(timeout=10000) as download_info:
+                                    await elem.click()
+                                    download = await download_info.value
+                                    
+                                    # Save the downloaded file
+                                    filename = download.suggested_filename or f"download_{datetime.now().strftime('%H%M%S')}.csv"
+                                    save_path = download_path / filename
+                                    await download.save_as(str(save_path))
+                                    
+                                    self.warnings.append(f"✓ CSV downloaded: {save_path}")
+                                    
+                                    # Parse the CSV if it's a CSV file
+                                    if filename.endswith('.csv'):
+                                        await self._parse_downloaded_csv(save_path)
+                                    
+                                    return  # Success!
+                                    
+                        except Exception as e:
+                            # Download might not have started, try next element
+                            continue
+                except Exception:
+                    continue
+            
+            # If no download found, try clicking any icon-like elements near tables
+            self.warnings.append("No download button found - trying icon search")
+            
+            # Look for icon images with download-like appearance
+            icons = await self.page.query_selector_all("img, svg, i, span[class*='icon']")
+            for icon in icons[:20]:  # Limit search
+                try:
+                    # Check if near a table or header
+                    bbox = await icon.bounding_box()
+                    if bbox and bbox['y'] < 500:  # Upper part of page
+                        class_name = await icon.get_attribute("class") or ""
+                        src = await icon.get_attribute("src") or ""
+                        if any(kw in (class_name + src).lower() for kw in ['download', 'export', 'file', 'csv']):
+                            self.warnings.append(f"Found icon: class={class_name[:30]}")
+                except:
+                    continue
+                    
+        except Exception as e:
+            self.warnings.append(f"CSV download error: {str(e)[:50]}")
+    
+    async def _parse_downloaded_csv(self, csv_path: Path) -> None:
+        """Parse a downloaded CSV file and extract purchase data."""
+        import csv
+        
+        try:
+            with open(csv_path, 'r', encoding='utf-8') as f:
+                reader = csv.DictReader(f)
+                
+                self.warnings.append(f"CSV columns: {reader.fieldnames}")
+                
+                for row in reader:
+                    try:
+                        # Try to parse each row
+                        # Column names might vary - look for date, price, quantity
+                        date_col = None
+                        price_col = None
+                        qty_col = None
+                        
+                        for col in row.keys():
+                            col_lower = col.lower()
+                            if 'date' in col_lower or 'contribution' in col_lower:
+                                date_col = col
+                            elif 'price' in col_lower and 'purchase' in col_lower:
+                                price_col = col
+                            elif 'share' in col_lower or 'quantity' in col_lower:
+                                qty_col = col
+                        
+                        if date_col and price_col and qty_col:
+                            # Parse values
+                            date_str = row[date_col]
+                            price_str = row[price_col].replace('$', '').replace(',', '').strip()
+                            qty_str = row[qty_col].replace(',', '').strip()
+                            
+                            if price_str and qty_str:
+                                acquisition_date = self._parse_hebrew_date(date_str)
+                                if not acquisition_date:
+                                    # Try other date formats
+                                    from datetime import datetime
+                                    for fmt in ['%Y-%m-%d', '%d/%m/%Y', '%m/%d/%Y']:
+                                        try:
+                                            acquisition_date = datetime.strptime(date_str, fmt).date()
+                                            break
+                                        except:
+                                            continue
+                                
+                                if acquisition_date:
+                                    purchase = ESPPPurchase(
+                                        acquisition_date=acquisition_date,
+                                        purchase_price=Decimal(price_str),
+                                        quantity=Decimal(qty_str),
+                                        status="From CSV",
+                                    )
+                                    
+                                    # Check for duplicates
+                                    is_dup = any(
+                                        p.acquisition_date == purchase.acquisition_date and 
+                                        abs(p.quantity - purchase.quantity) < Decimal("0.001")
+                                        for p in self.purchases
+                                    )
+                                    
+                                    if not is_dup:
+                                        self.purchases.append(purchase)
+                                        self.warnings.append(f"✓ CSV: {acquisition_date}, qty={qty_str}")
+                                        
+                    except Exception as e:
+                        continue
+                        
+            self.warnings.append(f"CSV parsing complete. Total purchases: {len(self.purchases)}")
+            
+        except Exception as e:
+            self.warnings.append(f"CSV parse error: {str(e)[:50]}")
+    
+    async def _click_plan_details(self) -> bool:
+        """Click 'Plan details' button to navigate to Plan Details page."""
+        plan_details_selectors = [
+            "text=Plan details",
+            "button:has-text('Plan details')",
+            "a:has-text('Plan details')",
+            "span:has-text('Plan details')",
+            "[class*='plan-details']",
+            "text=Plan Details",
+        ]
+        
+        for selector in plan_details_selectors:
+            try:
+                elements = await self.page.query_selector_all(selector)
+                for element in elements:
+                    try:
+                        button_text = await element.inner_text()
+                        if 'plan details' in button_text.lower():
+                            self.warnings.append(f"Clicking 'Plan details' ({selector})")
+                            self.safety.safe_click(element, button_text, selector)
+                            await element.click()
+                            await self.page.wait_for_load_state("networkidle")
+                            return True
+                    except:
+                        continue
+            except:
+                continue
+        
+        self.warnings.append("Could not find 'Plan details' button")
+        return False
+    
+    async def _click_see_more(self) -> bool:
+        """Click the 'See more' button to expand the Shares table (under AVAILABLE section)."""
+        try:
+            # Try to find all "See more" elements and click the one under AVAILABLE section
+            see_more_elements = await self.page.query_selector_all("text='See more'")
+            if not see_more_elements:
+                see_more_elements = await self.page.query_selector_all("text=See more")
+            
+            self.warnings.append(f"Found {len(see_more_elements)} 'See more' elements")
+            
+            # Click all of them to expand all sections
+            clicked = False
+            for i, element in enumerate(see_more_elements):
+                try:
+                    # Check if element is visible
+                    is_visible = await element.is_visible()
+                    if is_visible:
+                        self.warnings.append(f"Clicking 'See more' #{i+1}")
+                        await element.click()
+                        await asyncio.sleep(2)  # Wait for expansion
+                        clicked = True
+                except Exception as e:
+                    self.warnings.append(f"See more #{i+1} click error: {str(e)[:30]}")
+                    continue
+            
+            if clicked:
+                return True
+            
+            self.warnings.append("Could not find visible 'See more' button")
+            return False
+        except Exception as e:
+            self.warnings.append(f"See more click error: {str(e)[:50]}")
+            return False
+    
+    async def _extract_from_shares_table(self) -> None:
+        """
+        Extract purchase data from the expanded Shares table.
+        
+        Table columns (from screenshot):
+        [0] Participation: "Purchase Shares" or "Dividend Shares"
+        [1] Allocation date: "31 2025 בדצמ'" (Hebrew date)
+        [2] Quantity: "0.08135"
+        [3] Purchase FMV: "$ 298.86" (THE FMV - provided by EquatePlus!)
+        [4] Purchase price: "$ 254.04" (discounted price)
+        [5] Gain per share: "$ 46.50"
+        [6] Estimated value: "$ 24.45"
+        [7] Qualified from: "2 2027 ביולי"
+        """
+        import re
+        
+        try:
+            # Try to find table rows
+            table_selectors = [
+                "table tbody tr",
+                "table tr",
+                "[role='row']",
+                "tr",
+            ]
+            
+            for selector in table_selectors:
+                rows = await self.page.query_selector_all(selector)
+                self.warnings.append(f"Found {len(rows)} rows with '{selector}'")
+                
+                if len(rows) > 0:
+                    for row in rows:
+                        try:
+                            row_text = await row.inner_text()
+                            
+                            # Only process "Purchase Shares" rows (skip Dividend Shares)
+                            if "Purchase Shares" not in row_text:
+                                continue
+                            
+                            self.warnings.append(f"Found Purchase row: {row_text[:80]}...")
+                            
+                            # Get all cells
+                            cells = await row.query_selector_all("td, [role='cell']")
+                            cell_values = []
+                            for cell in cells:
+                                cell_text = await cell.inner_text()
+                                cell_values.append(cell_text.strip())
+                            
+                            self.warnings.append(f"Cells: {cell_values}")
+                            
+                            # Parse the row
+                            purchase = self._parse_shares_table_row(cell_values)
+                            if purchase:
+                                self.purchases.append(purchase)
+                                self.warnings.append(f"✓ Extracted: {purchase.acquisition_date}, qty={purchase.quantity}, price=${purchase.purchase_price}")
+                                
+                        except Exception as e:
+                            self.warnings.append(f"Row error: {str(e)[:40]}")
+                            continue
+                    
+                    # If we found rows, don't try other selectors
+                    if self.purchases:
+                        break
+            
+        except Exception as e:
+            self.warnings.append(f"Table extraction error: {str(e)}")
+    
+    def _parse_shares_table_row(self, cells: List[str]) -> Optional[ESPPPurchase]:
+        """
+        Parse a row from the Shares table.
+        
+        CURRENT SHARES TABLE (Plan Details page - after clicking "See more"):
+        [0] "Purchase Shares" (Participation type)
+        [1] "31 2025 בדצמ'" (Allocation date)
+        [2] "0.08135" (Quantity)
+        [3] "$ 298.86" (Purchase FMV)
+        [4] "$ 254.04" (Purchase price - discounted)
+        [5] "$ 46.16" (Gain per share)
+        [6] "$ 24.42" (Estimated value)
+        [7] "2 ביולי 2027" (Qualified from - important for tax!)
+        
+        ARCHIVED TABLE (Open Archive page):
+        [0] Plan name ("IBM Employees Stock Purchase Plan...")
+        [1] Type ("Purchase Shares")
+        [2] Date ("1 בדצמ׳ 2025")
+        [3] Quantity ("10.39989")
+        [4] Quantity again
+        [5] Status ("Distributed")
+        """
+        import re
+        
+        try:
+            if len(cells) < 4:
+                return None
+            
+            # Determine which table format we're dealing with
+            # Archived table: cells[1] == "Purchase Shares", date is in cells[2]
+            # Current shares: cells[0] starts with "Purchase", date is in cells[1]
+            
+            if cells[1] == "Purchase Shares" or "Purchase Shares" in cells[1]:
+                # ARCHIVED TABLE FORMAT
+                # [0] = Plan name
+                # [1] = "Purchase Shares"
+                # [2] = Date
+                # [3] = Quantity
+                
+                acquisition_date = self._parse_hebrew_date(cells[2])
+                if not acquisition_date:
+                    self.warnings.append(f"Could not parse date: {cells[2]}")
+                    return None
+                
+                qty_match = re.search(r'([\d.]+)', cells[3])
+                if not qty_match:
+                    return None
+                quantity = Decimal(qty_match.group(1))
+                
+                # Archived table doesn't have price/FMV - we'll calculate later
+                # Use a placeholder that will be replaced by calculator
+                status = "Archived/Distributed"
+                
+                self.warnings.append(f"✓ Archived: {acquisition_date}, qty={quantity}")
+                
+                return ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=Decimal("0"),  # Will need to be looked up
+                    quantity=quantity,
+                    status=status,
+                )
+                
+            elif "Purchase" in cells[0]:
+                # CURRENT SHARES TABLE FORMAT
+                acquisition_date = self._parse_hebrew_date(cells[1])
+                if not acquisition_date:
+                    self.warnings.append(f"Could not parse date: {cells[1]}")
+                    return None
+                
+                qty_match = re.search(r'([\d.]+)', cells[2])
+                if not qty_match:
+                    return None
+                quantity = Decimal(qty_match.group(1))
+                
+                # Parse FMV (cells[3])
+                fmv = None
+                if len(cells) > 3 and cells[3]:
+                    fmv_match = re.search(r'\$?\s*([\d.]+)', cells[3].replace(',', ''))
+                    if fmv_match:
+                        fmv = Decimal(fmv_match.group(1))
+                        self.warnings.append(f"Found FMV: ${fmv}")
+                
+                # Parse purchase price (cells[4])
+                purchase_price = Decimal("0")
+                if len(cells) > 4 and cells[4]:
+                    price_match = re.search(r'\$?\s*([\d.]+)', cells[4].replace(',', ''))
+                    if price_match:
+                        purchase_price = Decimal(price_match.group(1))
+                
+                # Parse "Qualified from" date (cells[7])
+                qualified_from = None
+                if len(cells) > 7 and cells[7]:
+                    qualified_from = self._parse_hebrew_date(cells[7])
+                
+                status_parts = []
+                if fmv:
+                    status_parts.append(f"FMV=${fmv}")
+                if qualified_from:
+                    status_parts.append(f"Qualified from {qualified_from}")
+                status = ", ".join(status_parts) if status_parts else "Allocated"
+                
+                purchase = ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=purchase_price,
+                    quantity=quantity,
+                    status=status,
+                )
+                
+                if fmv:
+                    purchase.fmv_per_share = fmv
+                
+                self.warnings.append(f"✓ Current: {acquisition_date}, qty={quantity}, price=${purchase_price}")
+                
+                return purchase
+            
+            return None
+            
+        except Exception as e:
+            self.warnings.append(f"Parse error: {str(e)}")
+            return None
+    
+    def _extract_purchase_shares_from_text(self, page_text: str) -> None:
+        """
+        Fallback: Extract Purchase Shares from page text.
+        
+        Looks for patterns like:
+        "Purchase Shares 31 2025 בדצמ' 0.08135 $ 298.86 $ 254.04 ..."
+        """
+        import re
+        
+        lines = page_text.split('\n')
+        
+        for i, line in enumerate(lines):
+            line = line.strip()
+            
+            # Only look for Purchase Shares lines
+            if "Purchase Shares" not in line:
+                continue
+            
+            self.warnings.append(f"Text extraction found: {line[:80]}...")
+            
+            # Get context (this line and next few)
+            context = ' '.join(lines[i:min(len(lines), i+3)])
+            
+            # Find date (Hebrew: "31 2025 בדצמ'")
+            acquisition_date = self._parse_hebrew_date(context)
+            if not acquisition_date:
+                continue
+            
+            # Find all decimal numbers
+            numbers = re.findall(r'([\d,]+\.[\d]+)', context)
+            numbers = [n.replace(',', '') for n in numbers]
+            
+            if len(numbers) < 3:
+                continue
+            
+            # First number is usually quantity (small), next two are FMV and price (larger)
+            try:
+                # Sort to identify quantity (smallest) vs prices (larger)
+                float_nums = [(float(n), n) for n in numbers]
+                float_nums.sort()
+                
+                # Quantity is smallest (0.08135)
+                quantity = Decimal(float_nums[0][1])
+                
+                # FMV and price are larger ($200-$400 range)
+                prices = [Decimal(n) for f, n in float_nums if 100 < f < 500]
+                
+                if len(prices) >= 2:
+                    fmv = max(prices[:2])
+                    purchase_price = min(prices[:2])
+                elif len(prices) == 1:
+                    purchase_price = prices[0]
+                    fmv = None
+                else:
+                    continue
+                
+                purchase = ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=purchase_price,
+                    quantity=quantity,
+                    status=f"FMV=${fmv}" if fmv else "Allocated",
+                )
+                
+                if fmv:
+                    purchase.fmv_per_share = fmv
+                
+                self.purchases.append(purchase)
+                self.warnings.append(f"✓ Text extracted: {acquisition_date}, qty={quantity}")
+                
+            except Exception as e:
+                self.warnings.append(f"Text parse error: {str(e)[:40]}")
+    
+    def _extract_from_text(self, page_text: str) -> None:
+        """
+        Extract purchase data from raw page text.
+        Works better for SPAs where DOM selectors might not work.
+        
+        Looks for patterns like:
+        - "Purchase Shares" followed by date, quantity, FMV, price
+        - Hebrew dates like "31 2025 בדצמ'"
+        - Price patterns like "$ 298.86" or "$254.04"
+        
+        FILTERS OUT:
+        - Stock price chart data (has timestamps like "22:32")
+        - Current dates (today/yesterday) 
+        """
+        import re
+        from datetime import datetime, timedelta
+        
+        # Filter out lines that are stock price data (not ESPP purchases)
+        # Stock prices have timestamps like "בשעה 22:32" (Hebrew for "at time")
+        def is_stock_price_data(line: str) -> bool:
+            # Has timestamp pattern (time of day)
+            if re.search(r'בשעה\s*\d{1,2}:\d{2}', line):
+                return True
+            # Has time pattern HH:MM without date context
+            if re.search(r'\d{1,2}:\d{2}(?:\s|$)', line):
+                return True
+            return False
+        
+        # ESPP purchases have specific quantities (fractional shares)
+        def looks_like_espp_quantity(text: str) -> bool:
+            # ESPP quantities are usually 0.xxx to small numbers with many decimals
+            match = re.search(r'\b(\d+\.\d{2,})\b', text)
+            if match:
+                val = float(match.group(1))
+                # Typical ESPP purchase quantities
+                return 0.01 < val < 50
+            return False
+        
+        # Split into lines and look for purchase-related lines
+        lines = page_text.split('\n')
+        
+        for i, line in enumerate(lines):
+            line = line.strip()
+            if not line:
+                continue
+            
+            # Skip stock price data
+            if is_stock_price_data(line):
+                continue
+            
+            # Look for lines that might contain ESPP purchase data
+            # Must have: year AND dollar amount AND looks like ESPP quantity
+            if re.search(r'\b202[4-6]\b', line) and '$' in line:
+                # Additional filter: should have fractional quantity
+                if looks_like_espp_quantity(line):
+                    self.warnings.append(f"Potential ESPP purchase: {line[:100]}...")
+                    
+                    # Try to parse this line
+                    purchase = self._parse_text_line(line)
+                    if purchase:
+                        self.purchases.append(purchase)
+                        continue
+                    
+                    # Maybe the data spans multiple lines - look at context
+                    context = '\n'.join(lines[max(0, i-2):min(len(lines), i+3)])
+                    purchase = self._parse_text_line(context)
+                    if purchase and purchase not in self.purchases:
+                        self.purchases.append(purchase)
+    
+    def _parse_text_line(self, text: str) -> Optional[ESPPPurchase]:
+        """
+        Parse a text line/block for ESPP purchase data.
+        
+        Valid ESPP purchases have:
+        - Past dates (not today)
+        - Fractional quantities (like 0.1023, 5.8977)
+        - Discounted prices ($200-400 range)
+        """
+        import re
+        from datetime import datetime
+        
+        try:
+            # Skip if this looks like stock price data (has time)
+            if re.search(r'\d{1,2}:\d{2}', text):
+                return None
+            
+            # Find year
+            year_match = re.search(r'\b(202[4-6])\b', text)
+            if not year_match:
+                return None
+            year = int(year_match.group(1))
+            
+            # Find day (1-31 at start or after space)
+            day_match = re.search(r'(?:^|\s)([1-9]|[12][0-9]|3[01])(?:\s|$)', text)
+            day = int(day_match.group(1)) if day_match else None
+            
+            # Find month (Hebrew or English)
+            month = self._find_month(text)
+            
+            if not all([year, month, day]):
+                return None
+            
+            acquisition_date = date(year, month, day)
+            
+            # Skip if date is too recent (last 7 days) - likely stock price data
+            today = datetime.now().date()
+            if (today - acquisition_date).days < 7:
+                return None
+            
+            # Find all decimal numbers
+            numbers = re.findall(r'[\d,]+\.\d+', text)
+            numbers = [float(n.replace(',', '')) for n in numbers if n]
+            
+            if len(numbers) < 2:
+                return None
+            
+            # Separate prices and quantities
+            # Prices: $100-500 range (IBM stock prices)
+            # Quantities: typically small fractional numbers for ESPP
+            prices = [n for n in numbers if 100 < n < 500]
+            
+            # Quantities should be fractional (has multiple decimal places)
+            quantities = []
+            for n in numbers:
+                if 0.01 < n < 50 and n not in prices:
+                    # Check if it has meaningful decimal places (not just .00)
+                    str_n = str(n)
+                    if '.' in str_n:
+                        decimals = str_n.split('.')[1]
+                        # ESPP quantities usually have 4-6 decimal places
+                        if len(decimals) >= 2:
+                            quantities.append(n)
+            
+            if not prices or not quantities:
+                return None
+            
+            # FMV is usually higher than purchase price (discounted)
+            fmv = max(prices) if len(prices) >= 2 else prices[0]
+            purchase_price = min(prices) if len(prices) >= 2 else prices[0]
+            quantity = quantities[0]
+            
+            return ESPPPurchase(
+                acquisition_date=acquisition_date,
+                purchase_price=Decimal(str(purchase_price)),
+                quantity=Decimal(str(quantity)),
+                fmv_per_share=Decimal(str(fmv)),
+            )
+            
+        except Exception as e:
+            self.warnings.append(f"Text parse error: {str(e)[:50]}")
+            return None
+    
+    def _find_month(self, text: str) -> Optional[int]:
+        """Find month number from Hebrew or English text."""
+        hebrew_months = {
+            'ינואר': 1, 'ינו': 1, 'Jan': 1,
+            'פברואר': 2, 'פבר': 2, 'Feb': 2,
+            'מרץ': 3, 'מרס': 3, 'Mar': 3,
+            'אפריל': 4, 'אפר': 4, 'Apr': 4,
+            'מאי': 5, 'May': 5,
+            'יוני': 6, 'יונ': 6, 'Jun': 6,
+            'יולי': 7, 'יול': 7, 'Jul': 7,
+            'אוגוסט': 8, 'אוג': 8, 'Aug': 8,
+            'ספטמבר': 9, 'ספט': 9, 'Sep': 9,
+            'אוקטובר': 10, 'אוק': 10, 'Oct': 10,
+            'נובמבר': 11, 'נוב': 11, 'Nov': 11,
+            'דצמבר': 12, 'דצמ': 12, 'Dec': 12,
+        }
+        
+        for name, num in hebrew_months.items():
+            if name in text:
+                return num
+        return None
+
+    async def _extract_from_plan_details_table(self) -> None:
+        """
+        Extract purchase data from the Plan Details table.
+        
+        The table has columns:
+        - Participation (Purchase Shares / Dividend Shares)
+        - Allocation date
+        - Quantity
+        - Purchase FMV (Fair Market Value - this is what we need!)
+        - Purchase price (discounted price)
+        - Gain per share
+        - Estimated value
+        """
+        try:
+            # Wait longer for dynamic content
+            await asyncio.sleep(3)
+            
+            # Get page text (more reliable than DOM for SPAs)
+            page_text = await self.page.inner_text("body")
+            self.warnings.append(f"Plan details page text: {len(page_text)} chars")
+            
+            # Save for debugging
+            Path("data/debug_plan_details_text.txt").write_text(page_text, encoding='utf-8')
+            self.warnings.append("Saved: data/debug_plan_details_text.txt")
+            
+            # Try text-based extraction first
+            self._extract_from_text(page_text)
+            
+            if self.purchases:
+                self.warnings.append(f"Found {len(self.purchases)} from text extraction")
+                return
+            
+            # Save current page content for debugging
+            content = await self.page.content()
+            Path("data/debug_plan_details_page.html").write_text(content, encoding='utf-8')
+            self.warnings.append("Saved: data/debug_plan_details_page.html")
+            
+            # Find all table rows
+            rows = await self.page.query_selector_all("table tbody tr, tr")
+            self.warnings.append(f"Found {len(rows)} table rows")
+            
+            for row in rows:
+                try:
+                    row_text = await row.inner_text()
+                    
+                    # Skip header rows and dividend rows (we only want Purchase Shares)
+                    if 'Participation' in row_text or 'Dividend' in row_text.split('\n')[0]:
+                        continue
+                    
+                    # Check if this is a Purchase Shares row
+                    if 'Purchase' in row_text or 'Shares' in row_text:
+                        self.warnings.append(f"Found purchase row: {row_text[:100]}...")
+                        
+                        # Get all cells in this row
+                        cells = await row.query_selector_all("td")
+                        cell_texts = []
+                        for cell in cells:
+                            cell_text = await cell.inner_text()
+                            cell_texts.append(cell_text.strip())
+                        
+                        self.warnings.append(f"Row cells: {cell_texts}")
+                        
+                        # Parse the row data
+                        # Expected order: Participation, Date, Quantity, FMV, Price, Gain, Value
+                        purchase = self._parse_plan_details_row(cell_texts, row_text)
+                        if purchase:
+                            self.purchases.append(purchase)
+                            self.warnings.append(f"Extracted purchase: {purchase.acquisition_date}, qty={purchase.quantity}")
+                            
+                except Exception as e:
+                    self.warnings.append(f"Row parse error: {str(e)[:50]}")
+                    continue
+                    
+            self.warnings.append(f"Total purchases extracted: {len(self.purchases)}")
+            
+        except Exception as e:
+            self.warnings.append(f"Table extraction error: {str(e)}")
+    
+    def _parse_plan_details_row(self, cells: List[str], full_row_text: str) -> Optional[ESPPPurchase]:
+        """
+        Parse a row from the Plan Details table.
+        
+        Columns (based on screenshot):
+        [0] Participation - "Purchase Shares"
+        [1] Allocation date - "31 2025 בדצמ'" (Hebrew date)
+        [2] Quantity - "0.08135"
+        [3] Purchase FMV - "$ 298.86"
+        [4] Purchase price - "$ 254.04"
+        [5] Gain per share - "$ 48.80"
+        [6] Estimated value - "$ 24.64"
+        """
+        import re
+        
+        try:
+            # We need at least date, quantity, and price
+            if len(cells) < 5:
+                return None
+            
+            # Find the date - look for year 2024/2025/2026
+            acquisition_date = None
+            for cell in cells:
+                if re.search(r'\b202[4-6]\b', cell):
+                    acquisition_date = self._parse_hebrew_date(cell)
+                    if acquisition_date:
+                        break
+            
+            # Find quantity (small decimal number, typically 0.xxx to xx.xxx)
+            quantity = None
+            for cell in cells:
+                clean = cell.replace('$', '').replace(',', '').strip()
+                if re.match(r'^[\d]+\.[\d]+$', clean):
+                    val = float(clean)
+                    # Quantity is typically between 0.01 and 50
+                    if 0.01 < val < 50:
+                        quantity = Decimal(clean)
+                        break
+            
+            # Find purchase price (larger number with $, typically $200-$400)
+            purchase_price = None
+            fmv = None
+            for cell in cells:
+                if '$' in cell:
+                    clean = cell.replace('$', '').replace(',', '').strip()
+                    try:
+                        val = float(clean)
+                        # Price is typically $100-$500
+                        if 100 < val < 500:
+                            if fmv is None:
+                                fmv = Decimal(clean)  # First price is FMV
+                            elif purchase_price is None:
+                                purchase_price = Decimal(clean)  # Second is purchase price
+                    except ValueError:
+                        continue
+            
+            if acquisition_date and quantity and purchase_price:
+                return ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=purchase_price,
+                    quantity=quantity,
+                    fmv_per_share=fmv,  # Store FMV if we have it
+                )
+            
+            return None
+            
+        except Exception as e:
+            self.warnings.append(f"Row parse error: {str(e)[:50]}")
+            return None
+    
+    def _parse_hebrew_date(self, text: str) -> Optional[date]:
+        """Parse Hebrew date format like '31 2025 בדצמ'' to date object."""
+        import re
+        
+        hebrew_months = {
+            'ינואר': 1, 'ינו': 1,
+            'פברואר': 2, 'פבר': 2,
+            'מרץ': 3, 'מרס': 3,
+            'אפריל': 4, 'אפר': 4,
+            'מאי': 5,
+            'יוני': 6, 'יונ': 6,
+            'יולי': 7, 'יול': 7,
+            'אוגוסט': 8, 'אוג': 8,
+            'ספטמבר': 9, 'ספט': 9,
+            'אוקטובר': 10, 'אוק': 10,
+            'נובמבר': 11, 'נוב': 11,
+            'דצמבר': 12, 'דצמ': 12,
+        }
+        
+        try:
+            # Find year
+            year_match = re.search(r'\b(202[4-6])\b', text)
+            if not year_match:
+                return None
+            year = int(year_match.group(1))
+            
+            # Find day (1-31)
+            day_match = re.search(r'\b([1-9]|[12][0-9]|3[01])\b', text)
+            if not day_match:
+                return None
+            day = int(day_match.group(1))
+            
+            # Find month
+            month = None
+            for heb, num in hebrew_months.items():
+                if heb in text:
+                    month = num
+                    break
+            
+            if not month:
+                return None
+            
+            return date(year, month, day)
+            
+        except Exception:
+            return None
+    
+    async def _extract_purchase_entries(self) -> None:
+        """Extract individual purchase entries from the Shares page."""
+        try:
+            # Look for clickable rows/entries that represent purchases
+            # These typically have dates like "Oct 1, 2025" or Hebrew dates
+            
+            # Try to find all clickable elements that might be purchases
+            clickable_selectors = [
+                "table tbody tr",
+                "[class*='row']",
+                "[class*='entry']",
+                "[class*='record']",
+                "[class*='item']",
+                "li",
+            ]
+            
+            page_content = await self.page.content()
+            Path("data/debug_shares_page.html").write_text(page_content, encoding='utf-8')
+            self.warnings.append("Saved: data/debug_shares_page.html")
+            
+            for selector in clickable_selectors:
+                try:
+                    elements = await self.page.query_selector_all(selector)
+                    if elements:
+                        self.warnings.append(f"Found {len(elements)} elements with: {selector}")
+                        
+                        for elem in elements[:30]:  # Check first 30
+                            try:
+                                text = await elem.inner_text()
+                                
+                                # Check if this looks like a purchase entry
+                                # It should have a date and possibly a price
+                                if self._looks_like_purchase_entry(text):
+                                    self.warnings.append(f"Potential purchase: {text[:100]}...")
+                                    
+                                    # Try to click to get details
+                                    try:
+                                        # Safety check before clicking
+                                        if not any(blocked in text.lower() for blocked in ['sell', 'transfer', 'submit']):
+                                            await elem.click()
+                                            await asyncio.sleep(1)
+                                            
+                                            # Extract details from popup/expanded view
+                                            detail_text = await self.page.inner_text("body")
+                                            purchase = self._parse_purchase_details(detail_text)
+                                            if purchase:
+                                                self.purchases.append(purchase)
+                                                self.warnings.append(f"Extracted: {purchase.acquisition_date}")
+                                            
+                                            # Close popup or go back
+                                            close_btn = await self.page.query_selector("[class*='close']")
+                                            if close_btn:
+                                                await close_btn.click()
+                                            else:
+                                                await self.page.keyboard.press("Escape")
+                                            await asyncio.sleep(0.5)
+                                    except Exception as e:
+                                        self.warnings.append(f"Click failed: {str(e)[:50]}")
+                            except Exception:
+                                continue
+                except Exception:
+                    continue
+                    
+        except Exception as e:
+            self.warnings.append(f"Purchase extraction error: {str(e)}")
+    
+    def _looks_like_purchase_entry(self, text: str) -> bool:
+        """Check if text looks like a purchase entry."""
+        import re
+        
+        if not text or len(text) < 5:
+            return False
+        
+        # Must have a year (2024, 2025, 2026)
+        has_year = bool(re.search(r'\b202[4-6]\b', text))
+        
+        # Should have some numbers (price or quantity)
+        has_numbers = bool(re.search(r'\d+\.\d+', text))
+        
+        # Should not be a header
+        header_words = ['date', 'price', 'quantity', 'status', 'action', 'currency']
+        is_header = any(h in text.lower() for h in header_words) and len(text) < 100
+        
+        return has_year and has_numbers and not is_header
+    
+    def _parse_purchase_details(self, text: str) -> Optional[ESPPPurchase]:
+        """Parse purchase details from expanded view or popup."""
+        import re
+        
+        try:
+            # Look for acquisition/purchase date
+            date_patterns = [
+                r'Acquisition Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{4})',
+                r'Purchase Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{4})',
+                r'Date[:\s]+(\d{4}-\d{2}-\d{2})',
+            ]
+            
+            acquisition_date = None
+            for pattern in date_patterns:
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match:
+                    acquisition_date = match.group(1)
+                    break
+            
+            # Look for purchase price
+            price_patterns = [
+                r'Purchase Price[:\s]+\$?([\d,]+\.?\d*)',
+                r'Price[:\s]+\$?([\d,]+\.?\d*)',
+                r'Cost[:\s]+\$?([\d,]+\.?\d*)',
+            ]
+            
+            purchase_price = None
+            for pattern in price_patterns:
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match:
+                    purchase_price = match.group(1).replace(',', '')
+                    break
+            
+            # Look for quantity
+            qty_patterns = [
+                r'Quantity[:\s]+([\d,]+\.?\d*)',
+                r'Shares[:\s]+([\d,]+\.?\d*)',
+                r'Units[:\s]+([\d,]+\.?\d*)',
+            ]
+            
+            quantity = None
+            for pattern in qty_patterns:
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match:
+                    quantity = match.group(1).replace(',', '')
+                    break
+            
+            if acquisition_date and purchase_price and quantity:
+                return ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=Decimal(purchase_price),
+                    quantity=Decimal(quantity),
+                )
+                
+        except Exception as e:
+            self.warnings.append(f"Parse error: {str(e)[:50]}")
+        
+        return None
+    
+    async def _navigate_to_plan_details(self) -> None:
+        """Navigate to plan details page (READ-ONLY)."""
+        # Look for the ESPP plan link/section
+        try:
+            # Wait for page to load
+            await self.page.wait_for_load_state("networkidle")
+            
+            # Try to find and click on plan details
+            # These are safe navigation links, not transaction buttons
+            selectors_to_try = [
+                "text=IBM Employee Stock Purchase Plan",
+                "text=Plan Details",
+                "text=View Details",
+                "[data-testid='plan-details']",
+            ]
+            
+            for selector in selectors_to_try:
+                try:
+                    element = await self.page.query_selector(selector)
+                    if element:
+                        button_text = await element.inner_text()
+                        # Safety check
+                        self.safety.safe_click(element, button_text, selector)
+                        await element.click()
+                        await self.page.wait_for_load_state("networkidle")
+                        break
+                except Exception:
+                    continue
+                    
+        except Exception as e:
+            self.warnings.append(f"Could not navigate to plan details: {str(e)}")
+    
+    async def _navigate_to_shares_details(self) -> None:
+        """Navigate to shares detail page for FMV data."""
+        try:
+            # Look for "See More" or "Shares" link
+            selectors = [
+                "text=See More",
+                "text=Shares",
+                "text=View Shares",
+            ]
+            
+            for selector in selectors:
+                try:
+                    element = await self.page.query_selector(selector)
+                    if element:
+                        button_text = await element.inner_text()
+                        self.safety.safe_click(element, button_text, selector)
+                        await element.click()
+                        await self.page.wait_for_load_state("networkidle")
+                        
+                        # Extract data from this page too
+                        await self._extract_from_current_page()
+                        break
+                except Exception:
+                    continue
+                    
+        except Exception as e:
+            self.warnings.append(f"Could not navigate to shares details: {str(e)}")
+    
+    async def _extract_from_current_page(self) -> None:
+        """Extract purchase data from current page."""
+        try:
+            # Try to find tables with purchase data
+            tables = await self.page.query_selector_all("table")
+            
+            for table in tables:
+                rows = await table.query_selector_all("tr")
+                headers = []
+                
+                for row in rows:
+                    cells = await row.query_selector_all("td, th")
+                    cell_texts = []
+                    
+                    for cell in cells:
+                        text = await cell.inner_text()
+                        cell_texts.append(text.strip())
+                    
+                    if not headers:
+                        # First row might be headers
+                        if any("date" in t.lower() or "price" in t.lower() for t in cell_texts):
+                            headers = [t.lower() for t in cell_texts]
+                            continue
+                    
+                    # Try to parse as purchase data
+                    purchase = self._try_parse_row(cell_texts, headers)
+                    if purchase:
+                        self.purchases.append(purchase)
+            
+            # Also try to extract from other elements (divs, etc.)
+            await self._extract_from_elements()
+            
+        except Exception as e:
+            self.warnings.append(f"Partial extraction: {str(e)}")
+    
+    async def _extract_from_elements(self) -> None:
+        """Extract data from non-table elements."""
+        try:
+            # Look for data in various formats
+            # This handles cases where data is not in tables
+            
+            # Try to find contribution/purchase sections
+            sections = await self.page.query_selector_all("[class*='contribution'], [class*='purchase'], [class*='allocation']")
+            
+            for section in sections:
+                text = await section.inner_text()
+                purchase = self._try_parse_text_block(text)
+                if purchase:
+                    self.purchases.append(purchase)
+                    
+        except Exception as e:
+            self.warnings.append(f"Element extraction partial: {str(e)}")
+    
+    def _try_parse_row(
+        self, 
+        cells: List[str], 
+        headers: List[str]
+    ) -> Optional[ESPPPurchase]:
+        """Try to parse a table row as purchase data."""
+        if len(cells) < 3:
+            return None
+        
+        try:
+            # Find date, price, quantity columns by header or position
+            date_val = None
+            price_val = None
+            quantity_val = None
+            
+            for i, cell in enumerate(cells):
+                header = headers[i] if i < len(headers) else ""
+                
+                # Try to identify columns
+                if "date" in header or self._looks_like_date(cell):
+                    date_val = cell
+                elif "price" in header or self._looks_like_price(cell):
+                    price_val = cell
+                elif "quantity" in header or "shares" in header or self._looks_like_quantity(cell):
+                    quantity_val = cell
+            
+            if date_val and price_val and quantity_val:
+                return ESPPPurchase(
+                    acquisition_date=date_val,
+                    purchase_price=price_val,
+                    quantity=quantity_val,
+                )
+                
+        except Exception:
+            pass
+        
+        return None
+    
+    def _try_parse_text_block(self, text: str) -> Optional[ESPPPurchase]:
+        """
+        Try to parse a text block for purchase data.
+        
+        Expected formats from EquatePlus:
+        - "1 2025 אוקט Allocated 240.87 $ 6.32241"
+        - Row with: date, status, amount, price, quantity
+        """
+        import re
+        
+        if not text or len(text) < 10:
+            return None
+        
+        # Skip header rows
+        header_indicators = ['date', 'status', 'quantity', 'price', 'contribution', 'currency', 'action']
+        if any(h in text.lower() for h in header_indicators):
+            return None
+        
+        try:
+            # Hebrew months mapping
+            hebrew_months = {
+                'ינואר': 1, 'ינו': 1,
+                'פברואר': 2, 'פברר': 2,
+                'מרץ': 3, 'מרס': 3,
+                'אפריל': 4, 'אפר': 4,
+                'מאי': 5,
+                'יוני': 6, 'יונ': 6,
+                'יולי': 7, 'יול': 7,
+                'אוגוסט': 8, 'אוגו': 8, 'אוג': 8,
+                'ספטמבר': 9, 'ספטמ': 9, 'ספט': 9,
+                'אוקטובר': 10, 'אוקט': 10, 'אוק': 10,
+                'נובמבר': 11, 'נוב': 11,
+                'דצמבר': 12, 'דצמ': 12,
+            }
+            
+            # Find all numbers in the text
+            numbers = re.findall(r'[\d,]+\.?\d*', text.replace(',', ''))
+            numbers = [n for n in numbers if n and float(n) > 0]
+            
+            if len(numbers) < 2:
+                return None
+            
+            # Try to find date components
+            day = None
+            month = None
+            year = None
+            
+            # Look for year (2020-2030)
+            year_match = re.search(r'\b(202[0-9])\b', text)
+            if year_match:
+                year = int(year_match.group(1))
+            
+            # Look for day (1-31)
+            day_match = re.search(r'\b([1-9]|[12][0-9]|3[01])\b', text)
+            if day_match:
+                day = int(day_match.group(1))
+            
+            # Look for Hebrew month
+            for heb_month, month_num in hebrew_months.items():
+                if heb_month in text:
+                    month = month_num
+                    break
+            
+            # If we don't have a date, skip
+            if not all([day, month, year]):
+                return None
+            
+            acquisition_date = date(year, month, day)
+            
+            # Find price and quantity
+            # Price is usually larger (e.g., 240.87), quantity smaller (e.g., 6.32)
+            # But we need to be smart about it
+            
+            # Filter numbers to find price and quantity
+            float_numbers = [float(n) for n in numbers]
+            
+            # Price is typically $100-$400 range for IBM
+            # Quantity is typically 0.1 - 20 range
+            
+            price = None
+            quantity = None
+            
+            for num in float_numbers:
+                if 50 < num < 500 and price is None:
+                    price = Decimal(str(num))
+                elif 0 < num < 50 and quantity is None and num != day:
+                    quantity = Decimal(str(num))
+            
+            if price and quantity:
+                return ESPPPurchase(
+                    acquisition_date=acquisition_date,
+                    purchase_price=price,
+                    quantity=quantity,
+                )
+                
+        except Exception as e:
+            # Parsing failed, return None
+            pass
+        
+        return None
+    
+    def _looks_like_date(self, text: str) -> bool:
+        """Check if text looks like a date."""
+        import re
+        date_patterns = [
+            r'\d{4}-\d{2}-\d{2}',  # ISO format
+            r'\d{1,2}/\d{1,2}/\d{4}',  # US format
+            r'\d{1,2}\s+\d{4}\s+\w+',  # Hebrew format
+        ]
+        return any(re.search(p, text) for p in date_patterns)
+    
+    def _looks_like_price(self, text: str) -> bool:
+        """Check if text looks like a price."""
+        import re
+        return bool(re.search(r'\$?\d+\.?\d*', text.replace(',', '')))
+    
+    def _looks_like_quantity(self, text: str) -> bool:
+        """Check if text looks like a share quantity."""
+        import re
+        # Usually a decimal number without $ sign
+        text_clean = text.replace(',', '').strip()
+        if '$' in text:
+            return False
+        return bool(re.match(r'^\d+\.?\d*$', text_clean))
+    
+    async def sync(
+        self,
+        on_countdown: Optional[callable] = None,
+        on_status: Optional[callable] = None,
+    ) -> SyncResult:
+        """
+        Perform full sync operation.
+        
+        Args:
+            on_countdown: Callback for login countdown
+            on_status: Callback for status updates
+            
+        Returns:
+            SyncResult with extracted and calculated data
+        """
+        if on_status:
+            on_status("Starting browser...")
+        
+        await self.start_browser()
+        
+        if on_status:
+            on_status("Browser started. Please complete login...")
+        
+        # Wait for user to login
+        await self.wait_for_login(on_countdown)
+        
+        if on_status:
+            on_status("Login successful! Extracting data (READ-ONLY)...")
+        
+        # Extract purchase data
+        purchases = await self.extract_purchase_data()
+        
+        if on_status:
+            on_status(f"Extracted {len(purchases)} purchases. Calculating FMV...")
+        
+        # Calculate FMV for all purchases
+        calculated_lots = []
+        all_warnings = list(self.warnings)
+        
+        for purchase in purchases:
+            try:
+                lot, _, validations = self.calculator.process_purchase(purchase)
+                
+                # Only add if lot was successfully calculated (not None for archived entries)
+                if lot is not None:
+                    calculated_lots.append(lot)
+                
+                # Add any validation warnings
+                for v in validations:
+                    if v.severity == "warning":
+                        all_warnings.append(v.message)
+                        
+            except Exception as e:
+                all_warnings.append(f"Failed to process {purchase.acquisition_date}: {str(e)}")
+        
+        # Calculate total shares
+        total_shares = sum(p.quantity for p in purchases)
+        
+        result = SyncResult(
+            source_url=self.login_url,
+            total_shares=total_shares,
+            purchases=purchases,
+            calculated_lots=calculated_lots,
+            warnings=all_warnings,
+        )
+        
+        if on_status:
+            on_status("Sync complete!")
+        
+        return result
+    
+    def get_audit_log(self) -> str:
+        """Get safety guard audit log."""
+        return self.safety.get_audit_log()
+
+
+# Convenience function for CLI
+async def sync_equateplus(
+    login_url: str = EquatePlusReader.LOGIN_URL,
+    login_timeout: int = 300,
+    discount_rate: Decimal = Decimal("0.15"),
+    on_countdown: Optional[callable] = None,
+    on_status: Optional[callable] = None,
+) -> SyncResult:
+    """
+    Convenience function to sync from EquatePlus.
+    
+    Args:
+        login_url: EquatePlus login URL
+        login_timeout: Seconds to wait for login
+        discount_rate: ESPP discount rate
+        on_countdown: Countdown callback
+        on_status: Status callback
+        
+    Returns:
+        SyncResult with all data
+    """
+    async with EquatePlusReader(
+        login_url=login_url,
+        login_timeout=login_timeout,
+        discount_rate=discount_rate,
+    ) as reader:
+        return await reader.sync(
+            on_countdown=on_countdown,
+            on_status=on_status,
+        )

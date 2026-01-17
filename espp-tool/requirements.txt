@@ -1,0 +1,21 @@
+# ESPP Tool Dependencies
+# Browser automation
+playwright>=1.40.0
+
+# Data validation
+pydantic>=2.0.0
+
+# Pretty console output
+rich>=13.0.0
+
+# Configuration
+pyyaml>=6.0.0
+
+# Date parsing (Hebrew months support)
+python-dateutil>=2.8.0
+
+# Note: decimal module is built-in to Python (no install needed)
+
+# Testing
+pytest>=7.0.0
+pytest-asyncio>=0.21.0
