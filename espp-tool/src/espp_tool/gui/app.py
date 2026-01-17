@@ -430,9 +430,8 @@ class ESPPApp:
                     self.page.update()
             
             pagination = ft.Row([
-                ft.IconButton(
-                    icon=ft.icons.CHEVRON_LEFT,
-                    icon_color=Colors.TEXT_SECONDARY if self.history_page > 0 else Colors.TEXT_TERTIARY,
+                ft.TextButton(
+                    "◀ Prev",
                     disabled=self.history_page == 0,
                     on_click=on_prev,
                 ),
@@ -441,9 +440,8 @@ class ESPPApp:
                     size=12,
                     color=Colors.TEXT_SECONDARY,
                 ),
-                ft.IconButton(
-                    icon=ft.icons.CHEVRON_RIGHT,
-                    icon_color=Colors.TEXT_SECONDARY if self.history_page < total_pages - 1 else Colors.TEXT_TERTIARY,
+                ft.TextButton(
+                    "Next ▶",
                     disabled=self.history_page >= total_pages - 1,
                     on_click=on_next,
                 ),
