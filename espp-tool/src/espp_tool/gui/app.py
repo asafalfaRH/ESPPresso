@@ -1001,13 +1001,19 @@ class ESPPApp:
             border=ft.border.all(2, Colors.SUCCESS),
         )
         
-        # Completed dates list
+        # Completed dates list (clickable)
         completed_items = []
-        for item in self.calc2_completed_dates[-10:]:  # Show last 10
+        for idx, item in enumerate(self.calc2_completed_dates):
             account_str = item.get('account', '')
+            item_idx = idx  # Capture for closure
+            
+            def on_click(e, i=item_idx):
+                self._show_completed_details(i)
+            
             completed_items.append(
                 ft.Container(
                     content=ft.Row([
+                        ft.Icon(ft.icons.CHEVRON_RIGHT, size=16, color=Colors.TEXT_TERTIARY),
                         ft.Text(item.get('date', ''), size=13, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
                         ft.Text(f"({account_str})" if account_str else "", size=11, color=Colors.TEXT_TERTIARY),
                         ft.Text(f"{item.get('lots_count', 0)} lots", size=12, color=Colors.TEXT_TERTIARY),
@@ -1018,6 +1024,8 @@ class ESPPApp:
                     padding=10,
                     border_radius=6,
                     border=ft.border.only(left=ft.BorderSide(3, Colors.SUCCESS)),
+                    on_click=on_click,
+                    ink=True,
                 )
             )
         
@@ -1028,23 +1036,19 @@ class ESPPApp:
         
         completed_card = ft.Container(
             content=ft.Column([
-                ft.Text("Completed Transfer Dates", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                ft.Text("Dates you have already updated in IBKR", size=12, color=Colors.TEXT_TERTIARY),
-                ft.Container(height=10),
-                ft.Column(completed_items, spacing=8),
-                ft.Container(height=15),
                 ft.Row([
+                    ft.Text("Completed Transfer Dates", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                    ft.Container(expand=True),
                     ft.Container(
-                        content=ft.Column([
-                            ft.Text(str(len(self.calc2_completed_dates)), size=24, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
-                            ft.Text("Completed", size=11, color=Colors.TEXT_TERTIARY),
-                        ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                        content=ft.Text(f"{len(self.calc2_completed_dates)} completed", size=12, color=Colors.SUCCESS),
                         bgcolor=Colors.BG_DARK,
-                        padding=15,
-                        border_radius=6,
-                        expand=True,
+                        padding=ft.padding.symmetric(horizontal=10, vertical=4),
+                        border_radius=12,
                     ),
                 ]),
+                ft.Text("Click on a date to view details, edit, or delete", size=12, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=10),
+                ft.Column(completed_items, spacing=8),
             ]),
             bgcolor=Colors.BG_SURFACE,
             padding=15,
@@ -1068,13 +1072,11 @@ class ESPPApp:
             ft.Container(height=15),
             instructions,
             ft.Container(height=15),
-            ft.Row([
-                ft.Container(content=transfer_date_card, expand=True),
-                ft.Container(width=15),
-                ft.Container(content=completed_card, width=300),
-            ], vertical_alignment=ft.CrossAxisAlignment.START),
+            transfer_date_card,
             ft.Container(height=15),
             lots_card,
+            ft.Container(height=15),
+            completed_card,
         ], scroll=ft.ScrollMode.AUTO)
     
     def _calc2_step(self, number: str, text: str, is_new: bool = False):
@@ -1270,11 +1272,28 @@ class ESPPApp:
             self._log("Please add at least one lot", "warning")
             return
         
-        # Add to completed list
+        # Collect valid lots with their details
+        saved_lots = []
+        for lot in self.calc2_lots:
+            if lot.get('acq_date') and lot.get('quantity'):
+                fmv = self.fmv_lookup.get(lot.get('acq_date', ''), 0)
+                try:
+                    qty = float(lot.get('quantity', 0) or 0)
+                except (ValueError, TypeError):
+                    qty = 0
+                saved_lots.append({
+                    'acq_date': lot.get('acq_date'),
+                    'quantity': lot.get('quantity'),
+                    'fmv': fmv,
+                    'total': fmv * qty,
+                })
+        
+        # Add to completed list with full lot details
         self.calc2_completed_dates.append({
             'date': self.calc2_transfer_date,
             'account': self.calc2_account_number,
             'lots_count': valid_lots,
+            'lots': saved_lots,  # Store actual lot details
             'completed_at': datetime.now().isoformat(),
         })
         
@@ -1289,6 +1308,180 @@ class ESPPApp:
         
         # Refresh screen
         self.content_area.content = self._build_calculator2_screen()
+        self.page.update()
+    
+    def _show_completed_details(self, index: int):
+        """Show details dialog for a completed transfer date"""
+        if index < 0 or index >= len(self.calc2_completed_dates):
+            return
+        
+        item = self.calc2_completed_dates[index]
+        lots = item.get('lots', [])
+        
+        # Build lot detail rows
+        lot_rows = []
+        total_cost = 0
+        for i, lot in enumerate(lots):
+            try:
+                qty = float(lot.get('quantity', 0) or 0)
+            except (ValueError, TypeError):
+                qty = 0
+            fmv = lot.get('fmv', 0)
+            lot_total = lot.get('total', fmv * qty)
+            total_cost += lot_total
+            
+            lot_rows.append(
+                ft.Container(
+                    content=ft.Row([
+                        ft.Text(f"Lot {i+1}", size=12, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY, width=50),
+                        ft.Text(lot.get('acq_date', '-'), size=12, color=Colors.TEXT_SECONDARY, width=100),
+                        ft.Text(f"Qty: {lot.get('quantity', '-')}", size=12, color=Colors.TEXT_SECONDARY, width=80),
+                        ft.Text(f"FMV: ${fmv:.2f}", size=12, color=Colors.TEXT_SECONDARY, width=90),
+                        ft.Text(f"Total: ${lot_total:.2f}", size=12, weight=ft.FontWeight.W_500, color=Colors.SUCCESS),
+                    ]),
+                    bgcolor=Colors.BG_DARK,
+                    padding=10,
+                    border_radius=4,
+                )
+            )
+        
+        if not lot_rows:
+            lot_rows.append(ft.Text("No lot details available", size=12, color=Colors.TEXT_TERTIARY, italic=True))
+        
+        def close_dialog(e):
+            dialog.open = False
+            self.page.update()
+        
+        def on_edit(e):
+            dialog.open = False
+            self.page.update()
+            self._edit_completed_date(index)
+        
+        def on_delete(e):
+            dialog.open = False
+            self.page.update()
+            self._delete_completed_date(index)
+        
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"Transfer Date: {item.get('date', 'Unknown')}", weight=ft.FontWeight.BOLD),
+            content=ft.Container(
+                content=ft.Column([
+                    ft.Row([
+                        ft.Text("Account:", size=13, color=Colors.TEXT_TERTIARY),
+                        ft.Text(item.get('account', '-'), size=13, color=Colors.TEXT_PRIMARY),
+                    ]),
+                    ft.Row([
+                        ft.Text("Completed:", size=13, color=Colors.TEXT_TERTIARY),
+                        ft.Text(item.get('completed_at', '-')[:16] if item.get('completed_at') else '-', size=13, color=Colors.TEXT_PRIMARY),
+                    ]),
+                    ft.Container(height=10),
+                    ft.Text("Lot Details:", size=14, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
+                    ft.Container(height=5),
+                    ft.Column(lot_rows, spacing=5),
+                    ft.Container(height=10),
+                    ft.Container(
+                        content=ft.Row([
+                            ft.Text("Total Cost Basis:", size=14, weight=ft.FontWeight.W_500, color=Colors.TEXT_PRIMARY),
+                            ft.Container(expand=True),
+                            ft.Text(f"${total_cost:.2f}", size=16, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                        ]),
+                        bgcolor=Colors.BG_DARK,
+                        padding=12,
+                        border_radius=6,
+                    ),
+                ], spacing=5),
+                width=450,
+            ),
+            actions=[
+                ft.TextButton("Edit", on_click=on_edit, style=ft.ButtonStyle(color=Colors.RED)),
+                ft.TextButton("Delete", on_click=on_delete, style=ft.ButtonStyle(color="#FF6B6B")),
+                ft.TextButton("Close", on_click=close_dialog),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        
+        self.page.overlay.append(dialog)
+        dialog.open = True
+        self.page.update()
+    
+    def _edit_completed_date(self, index: int):
+        """Load completed date back into the editor for modification"""
+        if index < 0 or index >= len(self.calc2_completed_dates):
+            return
+        
+        item = self.calc2_completed_dates[index]
+        
+        # Load data into current editor
+        self.calc2_transfer_date = item.get('date', '')
+        self.calc2_account_number = item.get('account', '')
+        self.calc2_lots = []
+        
+        for lot in item.get('lots', []):
+            self.calc2_lots.append({
+                'acq_date': lot.get('acq_date', ''),
+                'quantity': lot.get('quantity', ''),
+                'fmv': lot.get('fmv', 0),
+                'total': lot.get('total', 0),
+            })
+        
+        if not self.calc2_lots:
+            self.calc2_lots.append({'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0})
+        
+        # Remove from completed list (will be re-added when marked done again)
+        del self.calc2_completed_dates[index]
+        self._save_calc2_data()
+        
+        self._log(f"Editing: {item.get('date', '')} - make changes and click 'Mark as Done'", "info")
+        
+        # Refresh screen
+        self.content_area.content = self._build_calculator2_screen()
+        self.page.update()
+    
+    def _delete_completed_date(self, index: int):
+        """Delete a completed transfer date"""
+        if index < 0 or index >= len(self.calc2_completed_dates):
+            return
+        
+        item = self.calc2_completed_dates[index]
+        date_str = item.get('date', 'Unknown')
+        
+        # Confirm deletion
+        def on_confirm(e):
+            confirm_dialog.open = False
+            self.page.update()
+            
+            # Delete the item
+            del self.calc2_completed_dates[index]
+            self._save_calc2_data()
+            
+            self._log(f"Deleted: {date_str}", "warning")
+            
+            # Refresh screen
+            self.content_area.content = self._build_calculator2_screen()
+            self.page.update()
+        
+        def on_cancel(e):
+            confirm_dialog.open = False
+            self.page.update()
+        
+        confirm_dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Confirm Delete", weight=ft.FontWeight.BOLD, color="#FF6B6B"),
+            content=ft.Text(f"Are you sure you want to delete '{date_str}'?\n\nThis action cannot be undone."),
+            actions=[
+                ft.TextButton("Cancel", on_click=on_cancel),
+                ft.ElevatedButton(
+                    content=ft.Text("Delete", color="white"),
+                    bgcolor="#FF6B6B",
+                    on_click=on_confirm,
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        
+        self.page.overlay.append(confirm_dialog)
+        confirm_dialog.open = True
         self.page.update()
     
     # =========================================================================
