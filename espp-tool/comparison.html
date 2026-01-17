@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #0a0a0a; 
+            color: #fff; 
+            padding: 20px;
+        }
+        h1 { text-align: center; margin-bottom: 30px; color: #EE0000; }
+        .comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+        .panel { background: #1a1a1a; border-radius: 12px; padding: 20px; }
+        .panel-title { 
+            text-align: center; 
+            padding: 10px; 
+            margin-bottom: 20px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 18px;
+        }
+        .current .panel-title { background: #333; color: #888; }
+        .new .panel-title { background: #4CAF50; color: white; }
+        
+        .section {
+            background: #252525;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 15px;
+        }
+        .section-title {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 10px;
+            color: #888;
+        }
+        
+        .feature {
+            padding: 8px 12px;
+            background: #1a1a1a;
+            border-radius: 4px;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        .feature.exists { border-left: 3px solid #4CAF50; }
+        .feature.missing { border-left: 3px solid #f44336; color: #666; }
+        .feature.new { border-left: 3px solid #EE0000; background: #2a1a1a; }
+        
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 10px;
+            margin-left: 10px;
+        }
+        .badge-exists { background: #4CAF50; color: white; }
+        .badge-missing { background: #f44336; color: white; }
+        .badge-new { background: #EE0000; color: white; }
+        
+        .arrow { 
+            text-align: center; 
+            font-size: 40px; 
+            color: #EE0000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .summary {
+            margin-top: 30px;
+            background: #252525;
+            border-radius: 8px;
+            padding: 20px;
+        }
+        .summary h3 { margin-bottom: 15px; color: #EE0000; }
+        .summary ul { margin-left: 20px; }
+        .summary li { margin-bottom: 8px; color: #ccc; }
+    </style>
+</head>
+<body>
+    <h1>📊 Calculator Tab Comparison: Current vs. Proposed</h1>
+    
+    <div class="comparison">
+        <!-- CURRENT -->
+        <div class="panel current">
+            <div class="panel-title">📋 CURRENT VERSION</div>
+            
+            <div class="section">
+                <div class="section-title">Instructions</div>
+                <div class="feature exists">Step 1-5: IBKR navigation steps <span class="badge badge-exists">✓</span></div>
+                <div class="feature exists">Step 6: Enter Total Cost value <span class="badge badge-exists">✓</span></div>
+                <div class="feature exists">Step 7: Click Save <span class="badge badge-exists">✓</span></div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">Lot Details Input</div>
+                <div class="feature exists">Acquisition Date dropdown <span class="badge badge-exists">✓</span></div>
+                <div class="feature exists">Quantity input field <span class="badge badge-exists">✓</span></div>
+                <div class="feature exists">FMV calculation display <span class="badge badge-exists">✓</span></div>
+                <div class="feature exists">Copy to Clipboard button <span class="badge badge-exists">✓</span></div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">Missing Features</div>
+                <div class="feature missing">❌ No Transfer Date tracking</div>
+                <div class="feature missing">❌ No auto-fill from sync data</div>
+                <div class="feature missing">❌ No completed dates history</div>
+                <div class="feature missing">❌ No persistent storage</div>
+                <div class="feature missing">❌ Manual entry for each lot</div>
+            </div>
+        </div>
+        
+        <!-- NEW -->
+        <div class="panel new">
+            <div class="panel-title">🚀 PROPOSED VERSION</div>
+            
+            <div class="section">
+                <div class="section-title">Instructions (Updated)</div>
+                <div class="feature exists">Step 1-5: IBKR navigation steps <span class="badge badge-exists">✓</span></div>
+                <div class="feature new">Step 6: Fill Transfer Date from IBKR <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">Example: "Jan 15, 2025" format <span class="badge badge-new">NEW</span></div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">Transfer Date Selection (NEW)</div>
+                <div class="feature new">📅 Transfer Date input box <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">💾 Save & Load Lots button <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">📊 Auto-filled lots table <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">✅ Mark as Done button <span class="badge badge-new">NEW</span></div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">Completed Transfer Dates (NEW)</div>
+                <div class="feature new">📋 List of completed dates <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">📊 Summary: Completed vs Remaining <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">💾 Persistent storage (survives restart) <span class="badge badge-new">NEW</span></div>
+            </div>
+            
+            <div class="section">
+                <div class="section-title">Data Persistence (NEW)</div>
+                <div class="feature new">💾 Sync data saved to file <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">📥 Auto-load on startup <span class="badge badge-new">NEW</span></div>
+                <div class="feature new">🔄 New purchases auto-added <span class="badge badge-new">NEW</span></div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="summary">
+        <h3>📝 Summary of Changes</h3>
+        <ul>
+            <li><strong>Transfer Date Workflow:</strong> Type the date you see in IBKR → auto-fill lots → mark as done</li>
+            <li><strong>Completed History:</strong> Track which transfer dates you've already updated</li>
+            <li><strong>Persistent Storage:</strong> All data saved locally, survives browser refresh & restart</li>
+            <li><strong>Auto-fill Lots:</strong> Lots automatically populated from sync data based on date</li>
+            <li><strong>Progress Tracking:</strong> See how many dates completed vs remaining</li>
+        </ul>
+    </div>
+</body>
+</html>

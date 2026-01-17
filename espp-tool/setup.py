@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Setup script for ESPP Tool
+Setup script for ESPPresso ☕
+ESPP Tool & Espresso - Your daily dose of stock management
 """
 
 from setuptools import setup, find_packages
@@ -11,12 +12,12 @@ readme_path = Path(__file__).parent / "README.md"
 long_description = readme_path.read_text(encoding="utf-8") if readme_path.exists() else ""
 
 setup(
-    name="espp-tool",
+    name="espresso",
     version="1.0.0",
-    description="IBM ESPP Stock Management Tool - FMV Calculator and EquatePlus Integration",
+    description="ESPPresso ☕ - IBM ESPP Cost Basis Calculator & EquatePlus Integration",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    author="ESPP Tool Contributors",
+    author="Asaf Alfandary",
     python_requires=">=3.9",
     package_dir={"": "src"},
     packages=find_packages(where="src"),

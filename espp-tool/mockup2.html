@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #1a1a1a; 
+            color: #fff; 
+            padding: 20px;
+        }
+        .container { max-width: 1300px; margin: 0 auto; }
+        .header { 
+            background: #252525; 
+            padding: 15px 20px; 
+            border-radius: 8px;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        .header h1 { font-size: 20px; }
+        .header .subtitle { color: #888; font-size: 13px; }
+        
+        .card {
+            background: #252525;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 20px;
+            border: 1px solid #333;
+        }
+        .card-title {
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 15px;
+            color: #fff;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .step {
+            background: #1e1e1e;
+            padding: 12px 15px;
+            border-radius: 6px;
+            margin-bottom: 10px;
+            border-left: 3px solid #EE0000;
+        }
+        .step-number {
+            color: #EE0000;
+            font-weight: bold;
+            margin-right: 8px;
+        }
+        .step-new {
+            border-left-color: #4CAF50;
+            background: #1a2e1a;
+        }
+        .step-new .step-number { color: #4CAF50; }
+        
+        .input-group {
+            margin: 15px 0;
+        }
+        .input-group label {
+            display: block;
+            color: #888;
+            font-size: 12px;
+            margin-bottom: 5px;
+        }
+        .input-group input, .input-group select {
+            width: 100%;
+            padding: 12px;
+            background: #1a1a1a;
+            border: 1px solid #444;
+            border-radius: 6px;
+            color: #fff;
+            font-size: 14px;
+        }
+        .input-group input:focus, .input-group select:focus {
+            border-color: #EE0000;
+            outline: none;
+        }
+        
+        .btn {
+            padding: 10px 20px;
+            border-radius: 6px;
+            border: none;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 500;
+        }
+        .btn-primary {
+            background: #EE0000;
+            color: white;
+        }
+        .btn-success {
+            background: #4CAF50;
+            color: white;
+        }
+        .btn-outline {
+            background: transparent;
+            border: 1px solid #555;
+            color: #888;
+        }
+        .btn-copy {
+            background: #333;
+            color: #fff;
+            padding: 6px 12px;
+            font-size: 12px;
+            border-radius: 4px;
+            cursor: pointer;
+            border: 1px solid #555;
+        }
+        .btn-copy:hover {
+            background: #EE0000;
+            border-color: #EE0000;
+        }
+        
+        .lot-entry {
+            background: #1a1a1a;
+            border-radius: 8px;
+            padding: 15px;
+            margin-bottom: 12px;
+            border: 1px solid #333;
+        }
+        .lot-entry-header {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 12px;
+        }
+        .lot-number {
+            background: #EE0000;
+            color: white;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 14px;
+        }
+        .lot-entry-row {
+            display: grid;
+            grid-template-columns: 50px 200px 120px 100px 120px;
+            gap: 12px;
+            align-items: end;
+        }
+        .lot-field label {
+            display: block;
+            color: #666;
+            font-size: 11px;
+            margin-bottom: 4px;
+        }
+        .lot-field select, .lot-field input {
+            width: 100%;
+            padding: 10px;
+            background: #252525;
+            border: 1px solid #444;
+            border-radius: 4px;
+            color: #fff;
+            font-size: 13px;
+        }
+        .lot-field .value {
+            padding: 10px;
+            background: #252525;
+            border-radius: 4px;
+            font-size: 13px;
+            text-align: right;
+        }
+        .lot-field .value.highlight {
+            color: #4CAF50;
+            font-weight: bold;
+        }
+        
+        .completed-list {
+            margin-top: 15px;
+        }
+        .completed-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 15px;
+            background: #1a2e1a;
+            border-radius: 6px;
+            margin-bottom: 8px;
+            border-left: 3px solid #4CAF50;
+        }
+        .completed-item .date { font-weight: 500; }
+        .completed-item .status { 
+            color: #4CAF50; 
+            font-size: 12px;
+        }
+        
+        .example {
+            background: #2a2a2a;
+            padding: 10px 15px;
+            border-radius: 4px;
+            font-family: monospace;
+            color: #888;
+            margin: 10px 0;
+        }
+        
+        .section-divider {
+            border-top: 1px solid #333;
+            margin: 20px 0;
+            padding-top: 20px;
+        }
+        
+        .badge {
+            background: #333;
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            color: #888;
+        }
+        .badge-new {
+            background: #4CAF50;
+            color: white;
+        }
+        
+        .two-col {
+            display: grid;
+            grid-template-columns: 1.2fr 0.8fr;
+            gap: 20px;
+        }
+        
+        .highlight-box {
+            border: 2px dashed #EE0000;
+            padding: 15px;
+            border-radius: 8px;
+            position: relative;
+            margin-bottom: 20px;
+        }
+        .highlight-label {
+            position: absolute;
+            top: -12px;
+            left: 10px;
+            background: #EE0000;
+            color: white;
+            padding: 2px 10px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: bold;
+        }
+        
+        .add-lot-btn {
+            width: 100%;
+            padding: 12px;
+            background: transparent;
+            border: 2px dashed #444;
+            border-radius: 8px;
+            color: #666;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .add-lot-btn:hover {
+            border-color: #EE0000;
+            color: #EE0000;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <span style="font-size: 28px;">🧮</span>
+            <div>
+                <h1>Calculator - IBKR Cost Basis</h1>
+                <div class="subtitle">Calculate and update cost basis for transferred shares</div>
+            </div>
+            <div style="margin-left: auto;">
+                <span class="badge badge-new">UPDATED MOCKUP v2</span>
+            </div>
+        </div>
+
+        <!-- Instructions Card -->
+        <div class="card">
+            <div class="card-title">📋 Instructions</div>
+            
+            <div class="step">
+                <span class="step-number">Step 1:</span>
+                Log in to IBKR Portal
+            </div>
+            <div class="step">
+                <span class="step-number">Step 2:</span>
+                Go to Performance & Reports → Tax Documents
+            </div>
+            <div class="step">
+                <span class="step-number">Step 3:</span>
+                Click "Cost Basis" tab
+            </div>
+            <div class="step">
+                <span class="step-number">Step 4:</span>
+                Click "Position Transfer" section
+            </div>
+            <div class="step">
+                <span class="step-number">Step 5:</span>
+                Select your account from the dropdown
+            </div>
+            
+            <!-- NEW STEP 6 -->
+            <div class="step step-new" style="position: relative;">
+                <span class="badge badge-new" style="position: absolute; top: -8px; right: 10px;">NEW</span>
+                <span class="step-number">Step 6:</span>
+                Fill in the Transfer Date you want to update according to the date you see in IBKR
+            </div>
+            
+            <div class="example">
+                Example format: <strong>Jan 15, 2025</strong> or <strong>Dec 04, 2025</strong>
+            </div>
+        </div>
+
+        <div class="two-col">
+            <!-- Left: Transfer Date & Lots -->
+            <div class="card">
+                <div class="card-title">📅 Transfer Date Selection</div>
+                
+                <div class="highlight-box">
+                    <span class="highlight-label">STEP 1: SELECT DATE</span>
+                    
+                    <div class="input-group">
+                        <label>Enter Transfer Date (as shown in IBKR)</label>
+                        <input type="text" placeholder="e.g., Jan 15, 2025" value="Dec 04, 2025">
+                    </div>
+                    
+                    <div style="display: flex; gap: 10px; margin-top: 15px;">
+                        <button class="btn btn-primary">💾 Save Transfer Date</button>
+                    </div>
+                </div>
+                
+                <!-- Lots Entry Section -->
+                <div class="card-title" style="margin-top: 0;">
+                    📊 Lots for Dec 04, 2025 
+                    <span class="badge">Add lots below</span>
+                </div>
+                
+                <div class="highlight-box" style="border-color: #4CAF50;">
+                    <span class="highlight-label" style="background: #4CAF50;">STEP 2: ADD LOTS</span>
+                    
+                    <!-- Lot Entry 1 -->
+                    <div class="lot-entry">
+                        <div class="lot-entry-row">
+                            <div class="lot-field">
+                                <label>&nbsp;</label>
+                                <button class="btn-copy" title="Copy to clipboard">📋</button>
+                            </div>
+                            <div class="lot-field">
+                                <label>Acquisition Date</label>
+                                <select>
+                                    <option>Select date...</option>
+                                    <option selected>2024-10-31</option>
+                                    <option>2024-07-31</option>
+                                    <option>2024-04-30</option>
+                                    <option>2024-01-31</option>
+                                    <option>2023-10-31</option>
+                                </select>
+                            </div>
+                            <div class="lot-field">
+                                <label>Quantity</label>
+                                <input type="text" placeholder="Enter qty" value="6.2861">
+                            </div>
+                            <div class="lot-field">
+                                <label>FMV/Share</label>
+                                <div class="value">$220.45</div>
+                            </div>
+                            <div class="lot-field">
+                                <label>Total Cost</label>
+                                <div class="value highlight">$1,385.54</div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Lot Entry 2 -->
+                    <div class="lot-entry">
+                        <div class="lot-entry-row">
+                            <div class="lot-field">
+                                <label>&nbsp;</label>
+                                <button class="btn-copy" title="Copy to clipboard">📋</button>
+                            </div>
+                            <div class="lot-field">
+                                <label>Acquisition Date</label>
+                                <select>
+                                    <option>Select date...</option>
+                                    <option>2024-10-31</option>
+                                    <option selected>2024-07-31</option>
+                                    <option>2024-04-30</option>
+                                    <option>2024-01-31</option>
+                                    <option>2023-10-31</option>
+                                </select>
+                            </div>
+                            <div class="lot-field">
+                                <label>Quantity</label>
+                                <input type="text" placeholder="Enter qty" value="3.1234">
+                            </div>
+                            <div class="lot-field">
+                                <label>FMV/Share</label>
+                                <div class="value">$195.30</div>
+                            </div>
+                            <div class="lot-field">
+                                <label>Total Cost</label>
+                                <div class="value highlight">$610.19</div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Add More Button -->
+                    <button class="add-lot-btn">+ Add Another Lot</button>
+                </div>
+                
+                <div style="display: flex; gap: 10px; justify-content: flex-end; margin-top: 15px;">
+                    <button class="btn btn-success">✅ Mark Transfer Date as Done</button>
+                </div>
+            </div>
+
+            <!-- Right: Completed History -->
+            <div class="card">
+                <div class="card-title">✅ Completed Transfer Dates</div>
+                <p style="color: #888; font-size: 13px; margin-bottom: 15px;">
+                    Transfer dates you have already updated in IBKR
+                </p>
+                
+                <div class="highlight-box" style="border-color: #4CAF50;">
+                    <span class="highlight-label" style="background: #4CAF50;">PERSISTENT</span>
+                    
+                    <div class="completed-list">
+                        <div class="completed-item">
+                            <div>
+                                <div class="date">Nov 13, 2025</div>
+                                <div style="color: #666; font-size: 12px;">2 lots updated</div>
+                            </div>
+                            <div class="status">✓ Done</div>
+                        </div>
+                        <div class="completed-item">
+                            <div>
+                                <div class="date">Oct 16, 2025</div>
+                                <div style="color: #666; font-size: 12px;">3 lots updated</div>
+                            </div>
+                            <div class="status">✓ Done</div>
+                        </div>
+                        <div class="completed-item">
+                            <div>
+                                <div class="date">Sep 18, 2025</div>
+                                <div style="color: #666; font-size: 12px;">1 lot updated</div>
+                            </div>
+                            <div class="status">✓ Done</div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="section-divider"></div>
+                
+                <div class="card-title" style="margin-top: 0;">📊 Summary</div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+                    <div style="background: #1a1a1a; padding: 15px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #4CAF50;">3</div>
+                        <div style="color: #888; font-size: 12px;">Completed</div>
+                    </div>
+                    <div style="background: #1a1a1a; padding: 15px; border-radius: 6px; text-align: center;">
+                        <div style="font-size: 24px; font-weight: bold; color: #EE0000;">5</div>
+                        <div style="color: #888; font-size: 12px;">Remaining</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Workflow Summary -->
+        <div class="card" style="background: #1a2a1a; border-color: #4CAF50;">
+            <div class="card-title" style="color: #4CAF50;">📝 Workflow Summary</div>
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; text-align: center;">
+                <div>
+                    <div style="font-size: 24px; margin-bottom: 8px;">1️⃣</div>
+                    <div style="font-size: 13px; color: #ccc;">Enter Transfer Date</div>
+                    <div style="font-size: 11px; color: #666;">from IBKR</div>
+                </div>
+                <div>
+                    <div style="font-size: 24px; margin-bottom: 8px;">2️⃣</div>
+                    <div style="font-size: 13px; color: #ccc;">Select Acquisition Date</div>
+                    <div style="font-size: 11px; color: #666;">from dropdown</div>
+                </div>
+                <div>
+                    <div style="font-size: 24px; margin-bottom: 8px;">3️⃣</div>
+                    <div style="font-size: 13px; color: #ccc;">Enter Quantity</div>
+                    <div style="font-size: 11px; color: #666;">FMV auto-fills</div>
+                </div>
+                <div>
+                    <div style="font-size: 24px; margin-bottom: 8px;">4️⃣</div>
+                    <div style="font-size: 13px; color: #ccc;">Copy & Mark Done</div>
+                    <div style="font-size: 11px; color: #666;">saves to history</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Footer note -->
+        <div style="text-align: center; color: #555; font-size: 12px; margin-top: 20px;">
+            📌 All data is saved locally and persists between sessions
+        </div>
+    </div>
+</body>
+</html>

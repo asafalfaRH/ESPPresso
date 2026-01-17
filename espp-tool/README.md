@@ -1,8 +1,14 @@
-# ESPP Tool - IBM ESPP Cost Basis Calculator
+# ☕ ESPPresso - ESPP Tool & Espresso
+
+**Your daily dose of IBM ESPP cost basis management!**
 
 Calculate Fair Market Value (FMV) for IBM ESPP shares and update IBKR cost basis.
 
 ![GUI Screenshot](docs/gui-preview.png)
+
+> 🔴 **For Red Hat Users** | Build & Design by Asaf Alfandary
+> 
+> Contribute: [gitlab.cee.redhat.com/aalfanda/ESPPresso](https://gitlab.cee.redhat.com/aalfanda/ESPPresso)
 
 ## 🎯 What This Tool Does
 
@@ -29,8 +35,8 @@ Before using this tool, you need:
 
 ```bash
 # Clone the repository
-git clone <your-repo-url>
-cd espp-tool
+git clone git@gitlab.cee.redhat.com:aalfanda/ESPPresso.git
+cd ESPPresso
 
 # Create virtual environment
 python3 -m venv venv

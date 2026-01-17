@@ -1,5 +1,5 @@
 """
-ESPP Tool Main Application
+ESPPresso - ESPP Tool & Espresso ☕
 ==========================
 
 Professional GUI with Red Hat theming
@@ -47,7 +47,7 @@ class ESPPApp:
         self.page = page
         
         # Configure page
-        page.title = "ESPP Tool - IBM Cost Basis Calculator"
+        page.title = "ESPPresso ☕ - IBM Cost Basis Calculator"
         page.bgcolor = Colors.BG_DARK
         page.theme_mode = ft.ThemeMode.DARK
         page.padding = 0
@@ -60,7 +60,7 @@ class ESPPApp:
         page.add(self._build_layout())
         page.update()
         
-        self._log("ESPP Tool GUI started", "success")
+        self._log("ESPPresso GUI started ☕", "success")
     
     def _load_sync_data(self):
         """Load the most recent sync data if available"""
@@ -113,11 +113,11 @@ class ESPPApp:
                         # Logo section
                         ft.Container(
                             content=ft.Row([
-                                ft.Text("🎩", size=28),
+                                ft.Text("☕", size=28),
                                 ft.Container(width=8),
                                 ft.Column([
-                                    ft.Text("ESPP Tool", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                                    ft.Text("Cost Basis Calculator", size=11, color=Colors.TEXT_TERTIARY),
+                                    ft.Text("ESPPresso", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                                    ft.Text("ESPP Tool & Espresso", size=11, color=Colors.TEXT_TERTIARY),
                                 ], spacing=0),
                             ]),
                             padding=Spacing.LG,
@@ -176,7 +176,14 @@ class ESPPApp:
                     ft.Container(expand=True),
                     ft.Column([
                         ft.Text("Build & Design by Asaf Alfandary", size=11, color=Colors.TEXT_TERTIARY, italic=True),
-                        ft.Text("Contribute: gitlab.cee.redhat.com/aalfanda/IBM-ESPP", size=9, color=Colors.TEXT_TERTIARY),
+                        ft.Row([
+                            ft.Text("Contribute: ", size=9, color=Colors.TEXT_TERTIARY),
+                            ft.TextButton(
+                                content=ft.Text("gitlab.cee.redhat.com/aalfanda/ESPPresso", size=9, color=Colors.INFO),
+                                url="https://gitlab.cee.redhat.com/aalfanda/ESPPresso",
+                                style=ft.ButtonStyle(padding=0),
+                            ),
+                        ], spacing=0),
                     ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.END),
                 ]),
                 padding=ft.padding.symmetric(horizontal=Spacing.LG, vertical=Spacing.SM),
@@ -1607,10 +1614,10 @@ class ESPPApp:
         return ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Text("🎩", size=32),
+                    ft.Text("☕", size=32),
                     ft.Container(width=12),
                     ft.Column([
-                        ft.Text("ESPP Tool", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                        ft.Text("ESPPresso", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
                         ft.Text("Version 1.0.0", size=13, color=Colors.TEXT_SECONDARY),
                     ], spacing=2),
                 ]),
