@@ -479,7 +479,7 @@ class ESPPApp:
             bgcolor=Colors.BG_ELEVATED,
             border_color=Colors.BORDER,
             focused_border_color=Colors.RED,
-            on_change=self._on_calc_date_change,
+            on_select=self._on_calc_date_change,
         )
         
         self.calc_qty_field = ft.TextField(
