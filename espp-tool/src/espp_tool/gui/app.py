@@ -151,7 +151,7 @@ class ESPPApp:
                             border_radius=8,
                         ),
                     ], expand=True),
-                    width=450,  # Wider to show full log messages
+                    width=550,  # Even wider to show full log messages
                     padding=Spacing.LG,
                     bgcolor=Colors.BG_SURFACE,
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
@@ -382,11 +382,24 @@ class ESPPApp:
         )
     
     def _build_sync_results_card(self):
-        """Build the sync results card"""
+        """Build the sync results card with pagination"""
         if self.sync_data and self.sync_data.calculated_lots:
+            total_lots = len(self.sync_data.calculated_lots)
+            page_size = 10
+            total_pages = (total_lots + page_size - 1) // page_size
+            
+            # Initialize pagination state if not exists
+            if not hasattr(self, 'history_page'):
+                self.history_page = 0
+            
+            # Calculate current page items
+            start_idx = self.history_page * page_size
+            end_idx = min(start_idx + page_size, total_lots)
+            current_lots = self.sync_data.calculated_lots[start_idx:end_idx]
+            
             # Build results table
             rows = []
-            for lot in self.sync_data.calculated_lots[:10]:  # Show first 10
+            for lot in current_lots:
                 # Format date as string (acquisition_date is a date object)
                 date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
                 rows.append(
@@ -401,6 +414,39 @@ class ESPPApp:
                     )
                 )
             
+            # Pagination controls
+            def on_prev(e):
+                if self.history_page > 0:
+                    self.history_page -= 1
+                    self.content_area.content = self._build_sync_screen()
+                    self.page.update()
+            
+            def on_next(e):
+                if self.history_page < total_pages - 1:
+                    self.history_page += 1
+                    self.content_area.content = self._build_sync_screen()
+                    self.page.update()
+            
+            pagination = ft.Row([
+                ft.IconButton(
+                    icon=ft.icons.CHEVRON_LEFT,
+                    icon_color=Colors.TEXT_SECONDARY if self.history_page > 0 else Colors.TEXT_TERTIARY,
+                    disabled=self.history_page == 0,
+                    on_click=on_prev,
+                ),
+                ft.Text(
+                    f"Page {self.history_page + 1} of {total_pages}",
+                    size=12,
+                    color=Colors.TEXT_SECONDARY,
+                ),
+                ft.IconButton(
+                    icon=ft.icons.CHEVRON_RIGHT,
+                    icon_color=Colors.TEXT_SECONDARY if self.history_page < total_pages - 1 else Colors.TEXT_TERTIARY,
+                    disabled=self.history_page >= total_pages - 1,
+                    on_click=on_next,
+                ),
+            ], alignment=ft.MainAxisAlignment.CENTER)
+            
             content = ft.Column([
                 # Table header
                 ft.Container(
@@ -414,9 +460,15 @@ class ESPPApp:
                 ),
                 # Table rows
                 *rows,
-                ft.Container(height=Spacing.MD),
-                ft.Text(f"Showing 10 of {len(self.sync_data.calculated_lots)} lots", 
-                       size=11, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=Spacing.SM),
+                # Pagination
+                pagination,
+                ft.Text(
+                    f"Showing {start_idx + 1}-{end_idx} of {total_lots} lots", 
+                    size=11, 
+                    color=Colors.TEXT_TERTIARY,
+                    text_align=ft.TextAlign.CENTER,
+                ),
             ], scroll=ft.ScrollMode.AUTO)
         else:
             content = ft.Container(
