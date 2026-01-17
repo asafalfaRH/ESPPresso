@@ -112,7 +112,7 @@ class ESPPApp:
         )
         
         return ft.Column([
-            # Main content row
+            # Main content row - aligned to top
             ft.Row([
                 # Left: Navigation rail
                 ft.Container(
@@ -150,7 +150,7 @@ class ESPPApp:
                 # Center: Content area
                 self.content_area,
                 
-                # Right: Log viewer - entire area is dark for maximum log space
+                # Right: Log viewer - full height, top aligned
                 ft.Container(
                     content=ft.Column([
                         # Header row
@@ -168,13 +168,13 @@ class ESPPApp:
                             expand=True,
                             padding=8,
                         ),
-                    ], expand=True, spacing=0),
+                    ], spacing=0, expand=True),
                     width=520,
                     padding=8,
                     bgcolor=Colors.BG_DARK,  # Entire panel is dark/black
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
                 ),
-            ], expand=True, spacing=0),
+            ], expand=True, spacing=0, vertical_alignment=ft.CrossAxisAlignment.START),
             
             # Footer
             ft.Container(
