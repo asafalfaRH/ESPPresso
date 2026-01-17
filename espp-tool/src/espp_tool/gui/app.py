@@ -134,7 +134,7 @@ class ESPPApp:
                 # Center: Content area
                 self.content_area,
                 
-                # Right: Log viewer
+                # Right: Log viewer - wide enough for full lines
                 ft.Container(
                     content=ft.Column([
                         ft.Row([
@@ -142,17 +142,17 @@ class ESPPApp:
                             ft.Container(expand=True),
                             ft.TextButton("Clear", on_click=self._clear_logs),
                         ]),
-                        ft.Container(height=8),
+                        ft.Container(height=4),
                         ft.Container(
                             content=self.log_column,
                             expand=True,
-                            padding=Spacing.SM,
+                            padding=ft.padding.all(8),
                             bgcolor=Colors.BG_DARK,
-                            border_radius=8,
+                            border_radius=4,
                         ),
-                    ], expand=True),
-                    width=420,  # Balanced width with text wrapping
-                    padding=Spacing.LG,
+                    ], expand=True, spacing=0),
+                    width=520,
+                    padding=ft.padding.only(left=8, right=8, top=8, bottom=8),
                     bgcolor=Colors.BG_SURFACE,
                     border=ft.border.only(left=ft.BorderSide(1, Colors.BORDER)),
                 ),
