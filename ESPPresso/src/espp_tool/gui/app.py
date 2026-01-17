@@ -177,9 +177,9 @@ class ESPPApp:
                     ft.Column([
                         ft.Text("Build & Design by Asaf Alfandary", size=11, color=Colors.TEXT_TERTIARY, italic=True),
                         ft.Row([
-                            ft.Text("Contribute: ", size=9, color=Colors.TEXT_TERTIARY),
+                            ft.Text("Contribute: ", size=9, color=Colors.TEXT_SECONDARY),
                             ft.TextButton(
-                                content=ft.Text("gitlab.cee.redhat.com/aalfanda/ESPPresso", size=9, color=Colors.INFO),
+                                content=ft.Text("gitlab.cee.redhat.com/aalfanda/ESPPresso", size=9, color=Colors.TEXT_SECONDARY),
                                 url="https://gitlab.cee.redhat.com/aalfanda/ESPPresso",
                                 style=ft.ButtonStyle(padding=0),
                             ),
