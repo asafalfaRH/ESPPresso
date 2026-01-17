@@ -450,10 +450,18 @@ class ESPPApp:
         self._log("📂 Opening browser to EquatePlus login page...", "info")
         self._log("⏳ Please log in with your credentials", "warning")
         
-        # Update button state
-        e.control.disabled = True
-        e.control.content = ft.Text("🔄 Syncing...", color=Colors.TEXT_PRIMARY)
+        # Store button reference for later
+        sync_button = e.control
+        sync_button.disabled = True
+        sync_button.content = ft.Text("🔄 Syncing...", color=Colors.TEXT_PRIMARY)
         self.page.update()
+        
+        def update_ui():
+            """Force UI update from main thread"""
+            try:
+                self.page.update()
+            except:
+                pass
         
         def run_sync():
             try:
@@ -461,38 +469,45 @@ class ESPPApp:
                 from decimal import Decimal
                 
                 login_detected = False
+                last_countdown = 999
                 
                 def on_countdown(remaining: int):
-                    nonlocal login_detected
-                    if not login_detected:
+                    nonlocal login_detected, last_countdown
+                    if not login_detected and remaining % 10 == 0 and remaining != last_countdown:
+                        last_countdown = remaining
                         self._log(f"⏳ Waiting for login... ({remaining}s remaining)", "info")
+                        update_ui()
                 
                 def on_status(message: str):
                     nonlocal login_detected
                     msg_lower = message.lower()
                     
-                    if "logged in" in msg_lower or "login successful" in msg_lower or "dashboard" in msg_lower:
+                    if "login successful" in msg_lower or "extracting data" in msg_lower:
                         login_detected = True
                         self._log("✅ Login successful!", "success")
-                        self._log("📊 Navigating to Share Activity...", "info")
-                    elif "share activity" in msg_lower:
-                        self._log("📋 Loading Share Activity page...", "info")
-                    elif "archive" in msg_lower:
-                        self._log("🗄️ Scanning archived transactions...", "info")
-                    elif "reading" in msg_lower or "extracting" in msg_lower:
+                        self._log("📊 Navigating to Share Activity page...", "info")
+                        update_ui()
+                    elif "starting browser" in msg_lower:
+                        self._log("🌐 Starting browser...", "info")
+                        update_ui()
+                    elif "browser started" in msg_lower:
+                        self._log("🌐 Browser opened! Please log in...", "info")
+                        update_ui()
+                    elif "extracted" in msg_lower:
                         self._log(f"📥 {message}", "info")
-                    elif "page" in msg_lower:
-                        self._log(f"📄 {message}", "info")
-                    elif "calculating" in msg_lower or "fmv" in msg_lower:
+                        update_ui()
+                    elif "calculating" in msg_lower:
                         self._log(f"🔢 {message}", "info")
+                        update_ui()
+                    elif "sync complete" in msg_lower:
+                        pass  # We'll handle this ourselves
                     else:
-                        self._log(message, "info")
+                        self._log(f"📋 {message}", "info")
+                        update_ui()
                 
                 # Run sync
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
-                
-                self._log("🌐 Browser window should now be open...", "info")
                 
                 result = loop.run_until_complete(
                     sync_equateplus(
@@ -506,7 +521,7 @@ class ESPPApp:
                 
                 loop.close()
                 
-                # Update app state
+                # Update app state - THIS IS CRITICAL
                 self.sync_data = result
                 self.fmv_lookup = {}
                 for lot in result.calculated_lots:
@@ -526,21 +541,30 @@ class ESPPApp:
                 self._log("👉 Done! Please go to Calculator (Step 2)", "warning")
                 self._log("   to calculate cost basis for IBKR", "warning")
                 
-                # Refresh the screen
-                self.content_area.content = self._build_sync_screen()
+                # CRITICAL: Rebuild the sync screen with the new data
+                new_screen = self._build_sync_screen()
+                self.content_area.content = new_screen
+                
+                # Re-enable button
+                sync_button.disabled = False
+                sync_button.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
+                
+                # Force full page update
                 self.page.update()
                 
             except Exception as ex:
+                import traceback
                 self._log(f"❌ Sync failed: {str(ex)}", "error")
                 self._log("💡 Tip: Make sure browser is open and you logged in", "warning")
-            finally:
-                # Re-enable button
-                e.control.disabled = False
-                e.control.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
+                traceback.print_exc()
+                
+                # Re-enable button on error
+                sync_button.disabled = False
+                sync_button.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
                 self.page.update()
         
         # Run in background thread
-        thread = threading.Thread(target=run_sync)
+        thread = threading.Thread(target=run_sync, daemon=True)
         thread.start()
     
     # =========================================================================

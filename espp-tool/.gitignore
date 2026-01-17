@@ -6,8 +6,11 @@ data/*.csv
 data/*.pdf
 data/*.html
 data/*.xml
+data/*.txt
+data/*.png
 data/equateplus_*
 data/report_*
+data/debug_*
 data/screenshots/
 
 # Output files with user data

@@ -198,10 +198,19 @@ class EquatePlusReader:
         """
         self.purchases = []
         
+        # Helper to report status
+        def report_status(msg: str):
+            if hasattr(self, '_on_status') and self._on_status:
+                self._on_status(msg)
+        
         try:
+            report_status("Waiting for page to load...")
+            
             # Wait for page to fully load
             await self.page.wait_for_load_state("networkidle")
             await asyncio.sleep(2)  # Extra wait for dynamic content
+            
+            report_status("Page loaded. Saving debug info...")
             
             # Take debug screenshot
             debug_path = Path("data/debug_after_login.png")
@@ -215,17 +224,24 @@ class EquatePlusReader:
             content_path.write_text(content, encoding='utf-8')
             self.warnings.append(f"Page content saved: {content_path}")
             
+            report_status("Looking for ESPP data on main page...")
+            
             # Step 1: Try to find IBM ESPP section on main page
             await self._extract_from_main_page()
             
             # Step 2: Navigate to plan details if needed
             if not self.purchases:
+                report_status("Navigating to Plan Details...")
                 await self._navigate_to_plan_details()
                 await self._extract_from_current_page()
             
             # Step 3: Try shares details page
             if not self.purchases:
+                report_status("Navigating to Shares Details...")
                 await self._navigate_to_shares_details()
+            
+            if self.purchases:
+                report_status(f"Found {len(self.purchases)} purchase records!")
             
             return self.purchases
             
@@ -321,13 +337,21 @@ class EquatePlusReader:
         - Contribution date | Status | Contribution amount | Purchase price | Purchased shares
         - Has pagination (1234) for multiple pages
         """
+        # Helper to report status
+        def report_status(msg: str):
+            if hasattr(self, '_on_status') and self._on_status:
+                self._on_status(msg)
+        
         try:
             # Step 1: Click "Show purchase history" to expand PURCHASE CYCLES table
+            report_status("Looking for Purchase History section...")
+            
             element = await self.page.query_selector("text='Show purchase history'")
             if not element:
                 element = await self.page.query_selector("text=Show purchase history")
             
             if element:
+                report_status("Opening Purchase History table...")
                 self.warnings.append("Clicking 'Show purchase history'")
                 await element.click()
                 await asyncio.sleep(3)
@@ -339,18 +363,23 @@ class EquatePlusReader:
                 Path("data/debug_purchase_history_text.txt").write_text(page_text, encoding='utf-8')
                 self.warnings.append(f"Purchase history: {len(page_text)} chars")
                 
+                report_status("Reading Purchase Cycles table...")
                 # Extract from PURCHASE CYCLES table (has dates, prices, quantities!)
                 await self._extract_from_purchase_cycles_table()
                 
+                report_status("Checking for additional pages...")
                 # Handle pagination (pages: 1234)
                 await self._handle_purchase_cycles_pagination()
             
             # Step 2: Also check Archive for transacted quantities
+            report_status("Looking for Archive section...")
+            
             archive_element = await self.page.query_selector("text='Open Archive'")
             if not archive_element:
                 archive_element = await self.page.query_selector("text=Open Archive")
             
             if archive_element:
+                report_status("Opening Archive table...")
                 self.warnings.append("Clicking 'Open Archive'")
                 await archive_element.click()
                 await asyncio.sleep(3)
@@ -358,6 +387,7 @@ class EquatePlusReader:
                 await self.page.screenshot(path="data/debug_archived.png")
                 self.warnings.append("Screenshot: data/debug_archived.png")
                 
+                report_status("Reading Archive entries with pagination...")
                 # Extract archive data with pagination
                 await self._extract_archive_with_pagination()
                 
@@ -370,6 +400,7 @@ class EquatePlusReader:
                 # We already have better data from table pagination (Allocation dates with trans values)
                 # await self._try_archived_csv_download()
                 
+                report_status("Cross-referencing Archive with purchases...")
                 # Cross-reference with purchases to add transacted quantities
                 self._cross_reference_with_archive()
                     
@@ -2421,6 +2452,12 @@ class EquatePlusReader:
         if on_status:
             on_status("Login successful! Extracting data (READ-ONLY)...")
         
+        if on_status:
+            on_status("Navigating to Plan Details page...")
+        
+        # Store the status callback for use during extraction
+        self._on_status = on_status
+        
         # Extract purchase data
         purchases = await self.extract_purchase_data()
         
@@ -2431,6 +2468,7 @@ class EquatePlusReader:
         calculated_lots = []
         all_warnings = list(self.warnings)
         
+        processed = 0
         for purchase in purchases:
             try:
                 lot, _, validations = self.calculator.process_purchase(purchase)
@@ -2438,6 +2476,11 @@ class EquatePlusReader:
                 # Only add if lot was successfully calculated (not None for archived entries)
                 if lot is not None:
                     calculated_lots.append(lot)
+                    processed += 1
+                    
+                    # Report progress every 5 lots
+                    if on_status and processed % 5 == 0:
+                        on_status(f"Processed {processed}/{len(purchases)} lots...")
                 
                 # Add any validation warnings
                 for v in validations:
@@ -2446,6 +2489,9 @@ class EquatePlusReader:
                         
             except Exception as e:
                 all_warnings.append(f"Failed to process {purchase.acquisition_date}: {str(e)}")
+        
+        if on_status:
+            on_status(f"FMV calculation complete. {len(calculated_lots)} lots ready.")
         
         # Calculate total shares
         total_shares = sum(p.quantity for p in purchases)
