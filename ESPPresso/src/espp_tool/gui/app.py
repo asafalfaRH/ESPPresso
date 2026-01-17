@@ -46,12 +46,16 @@ class ESPPApp:
         """Main entry point called by Flet"""
         self.page = page
         
-        # Configure page
+        # Configure page for 1920x1080 resolution
         page.title = "ESPPresso ☕ - IBM Cost Basis Calculator"
         page.bgcolor = Colors.BG_DARK
         page.theme_mode = ft.ThemeMode.DARK
         page.padding = 0
         page.spacing = 0
+        page.window.width = 1920
+        page.window.height = 1080
+        page.window.min_width = 1280
+        page.window.min_height = 720
         
         # Load existing sync data
         self._load_sync_data()
