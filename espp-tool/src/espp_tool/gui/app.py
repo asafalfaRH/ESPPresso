@@ -65,7 +65,8 @@ class ESPPApp:
                     latest = sorted(sync_files)[-1]
                     self.sync_data = SyncResult.load_from_file(str(latest))
                     for lot in self.sync_data.calculated_lots:
-                        self.fmv_lookup[lot.acquisition_date] = float(lot.fmv)
+                        date_key = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+                        self.fmv_lookup[date_key] = float(lot.fmv)
         except Exception as e:
             pass  # Will show "No data" in UI
     
@@ -244,6 +245,19 @@ class ESPPApp:
         purchases = str(len(self.sync_data.calculated_lots)) if self.sync_data else "—"
         shares = f"{self.sync_data.total_shares:.2f}" if self.sync_data else "—"
         
+        # Calculate estimated value (sum of all cost bases)
+        est_value = "—"
+        if self.sync_data and self.sync_data.calculated_lots:
+            total_value = sum(float(lot.cost_basis) for lot in self.sync_data.calculated_lots)
+            est_value = f"${total_value:,.0f}"
+        
+        # Last sync timestamp
+        last_sync = "Never"
+        if self.sync_data and hasattr(self.sync_data, 'sync_timestamp') and self.sync_data.sync_timestamp:
+            last_sync = self.sync_data.sync_timestamp[:16].replace("T", " ")  # "2025-01-17 18:00"
+        elif self.sync_data:
+            last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
+        
         return ft.Column([
             # Header
             ft.Row([
@@ -267,9 +281,9 @@ class ESPPApp:
                 ft.Container(width=Spacing.MD),
                 self._stat_card(shares, "Total Shares", "📈", Colors.SUCCESS),
                 ft.Container(width=Spacing.MD),
-                self._stat_card("—", "Est. Value", "💵", Colors.WARNING),
+                self._stat_card(est_value, "Est. Value", "💵", Colors.WARNING),
                 ft.Container(width=Spacing.MD),
-                self._stat_card("Never" if not self.sync_data else "✓", "Last Sync", "🕐", Colors.INFO),
+                self._stat_card(last_sync, "Last Sync", "🕐", Colors.INFO),
             ]),
             ft.Container(height=Spacing.LG),
             
@@ -365,10 +379,12 @@ class ESPPApp:
             # Build results table
             rows = []
             for lot in self.sync_data.calculated_lots[:10]:  # Show first 10
+                # Format date as string (acquisition_date is a date object)
+                date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
                 rows.append(
                     ft.Container(
                         content=ft.Row([
-                            ft.Text(lot.acquisition_date, size=13, color=Colors.TEXT_PRIMARY, expand=True),
+                            ft.Text(date_str, size=13, color=Colors.TEXT_PRIMARY, expand=True),
                             ft.Text(f"{lot.quantity:.4f}", size=13, color=Colors.TEXT_SECONDARY),
                             ft.Text(f"${float(lot.fmv):.2f}", size=13, color=Colors.SUCCESS),
                         ]),
@@ -430,8 +446,9 @@ class ESPPApp:
         import asyncio
         import threading
         
-        self._log("Starting sync process...", "info")
-        self._log("Opening browser for EquatePlus login...", "info")
+        self._log("🚀 Starting sync process...", "info")
+        self._log("📂 Opening browser to EquatePlus login page...", "info")
+        self._log("⏳ Please log in with your credentials", "warning")
         
         # Update button state
         e.control.disabled = True
@@ -443,15 +460,39 @@ class ESPPApp:
                 from ..browser.equateplus import sync_equateplus
                 from decimal import Decimal
                 
+                login_detected = False
+                
                 def on_countdown(remaining: int):
-                    self._log(f"Waiting for login... ({remaining}s)", "info")
+                    nonlocal login_detected
+                    if not login_detected:
+                        self._log(f"⏳ Waiting for login... ({remaining}s remaining)", "info")
                 
                 def on_status(message: str):
-                    self._log(message, "info")
+                    nonlocal login_detected
+                    msg_lower = message.lower()
+                    
+                    if "logged in" in msg_lower or "login successful" in msg_lower or "dashboard" in msg_lower:
+                        login_detected = True
+                        self._log("✅ Login successful!", "success")
+                        self._log("📊 Navigating to Share Activity...", "info")
+                    elif "share activity" in msg_lower:
+                        self._log("📋 Loading Share Activity page...", "info")
+                    elif "archive" in msg_lower:
+                        self._log("🗄️ Scanning archived transactions...", "info")
+                    elif "reading" in msg_lower or "extracting" in msg_lower:
+                        self._log(f"📥 {message}", "info")
+                    elif "page" in msg_lower:
+                        self._log(f"📄 {message}", "info")
+                    elif "calculating" in msg_lower or "fmv" in msg_lower:
+                        self._log(f"🔢 {message}", "info")
+                    else:
+                        self._log(message, "info")
                 
                 # Run sync
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
+                
+                self._log("🌐 Browser window should now be open...", "info")
                 
                 result = loop.run_until_complete(
                     sync_equateplus(
@@ -469,17 +510,29 @@ class ESPPApp:
                 self.sync_data = result
                 self.fmv_lookup = {}
                 for lot in result.calculated_lots:
-                    self.fmv_lookup[lot.acquisition_date] = float(lot.fmv)
+                    date_key = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+                    self.fmv_lookup[date_key] = float(lot.fmv)
                 
-                self._log(f"✓ Sync complete! Found {len(result.calculated_lots)} purchases", "success")
-                self._log(f"  Total shares: {result.total_shares:.4f}", "success")
+                # Calculate total value
+                total_value = sum(float(lot.cost_basis) for lot in result.calculated_lots)
+                
+                self._log("═" * 40, "success")
+                self._log(f"✅ SYNC COMPLETE!", "success")
+                self._log(f"📋 Found {len(result.calculated_lots)} ESPP purchases", "success")
+                self._log(f"📊 Total shares: {result.total_shares:.4f}", "success")
+                self._log(f"💰 Total cost basis: ${total_value:,.2f}", "success")
+                self._log("═" * 40, "success")
+                self._log("", "info")
+                self._log("👉 Done! Please go to Calculator (Step 2)", "warning")
+                self._log("   to calculate cost basis for IBKR", "warning")
                 
                 # Refresh the screen
                 self.content_area.content = self._build_sync_screen()
                 self.page.update()
                 
             except Exception as ex:
-                self._log(f"✗ Sync failed: {str(ex)}", "error")
+                self._log(f"❌ Sync failed: {str(ex)}", "error")
+                self._log("💡 Tip: Make sure browser is open and you logged in", "warning")
             finally:
                 # Re-enable button
                 e.control.disabled = False
