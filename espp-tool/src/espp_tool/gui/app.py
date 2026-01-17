@@ -172,9 +172,12 @@ class ESPPApp:
             # Footer
             ft.Container(
                 content=ft.Row([
-                    ft.Text("🔴 Red Hat Enterprise", size=11, color=Colors.TEXT_TERTIARY),
+                    ft.Text("🔴 For Red Hat Users", size=11, color=Colors.TEXT_TERTIARY),
                     ft.Container(expand=True),
-                    ft.Text("Built by Asaf Alfa", size=11, color=Colors.TEXT_TERTIARY, italic=True),
+                    ft.Column([
+                        ft.Text("Build & Design by Asaf Alfandary", size=11, color=Colors.TEXT_TERTIARY, italic=True),
+                        ft.Text("Contribute: gitlab.cee.redhat.com/aalfanda/IBM-ESPP", size=9, color=Colors.TEXT_TERTIARY),
+                    ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.END),
                 ]),
                 padding=ft.padding.symmetric(horizontal=Spacing.LG, vertical=Spacing.SM),
                 bgcolor=Colors.BG_SURFACE,
