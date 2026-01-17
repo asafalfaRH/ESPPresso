@@ -46,16 +46,15 @@ class ESPPApp:
         """Main entry point called by Flet"""
         self.page = page
         
-        # Configure page for 1920x1080 resolution
+        # Configure page - responsive layout
         page.title = "ESPPresso ☕ - IBM Cost Basis Calculator"
         page.bgcolor = Colors.BG_DARK
         page.theme_mode = ft.ThemeMode.DARK
         page.padding = 0
         page.spacing = 0
-        page.window.width = 1920
-        page.window.height = 1080
-        page.window.min_width = 1280
-        page.window.min_height = 720
+        
+        # Make page scrollable and responsive
+        page.scroll = ft.ScrollMode.AUTO
         
         # Load existing sync data
         self._load_sync_data()
@@ -100,9 +99,13 @@ class ESPPApp:
             spacing=4,
         )
         
-        # Content area
+        # Content area - scrollable for different screen sizes
         self.content_area = ft.Container(
-            content=self._build_sync_screen(),
+            content=ft.Column(
+                [self._build_sync_screen()],
+                scroll=ft.ScrollMode.AUTO,
+                expand=True,
+            ),
             expand=True,
             padding=Spacing.XL,
             bgcolor=Colors.BG_DARK,
@@ -247,13 +250,17 @@ class ESPPApp:
         # Update nav
         self.nav_column.controls = self._build_nav_items()
         
-        # Update content
+        # Update content - wrap in scrollable column for responsiveness
         screens = [
             self._build_sync_screen,
             self._build_calculator2_screen,  # Now the main Calculator
             self._build_settings_screen,
         ]
-        self.content_area.content = screens[index]()
+        self.content_area.content = ft.Column(
+            [screens[index]()],
+            scroll=ft.ScrollMode.AUTO,
+            expand=True,
+        )
         
         screen_names = ["Sync", "Calculator", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
@@ -443,13 +450,13 @@ class ESPPApp:
             def on_prev(e):
                 if self.history_page > 0:
                     self.history_page -= 1
-                    self.content_area.content = self._build_sync_screen()
+                    self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
                     self.page.update()
             
             def on_next(e):
                 if self.history_page < total_pages - 1:
                     self.history_page += 1
-                    self.content_area.content = self._build_sync_screen()
+                    self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
                     self.page.update()
             
             pagination = ft.Row([
@@ -626,7 +633,7 @@ class ESPPApp:
                 
                 # CRITICAL: Rebuild the sync screen with the new data
                 new_screen = self._build_sync_screen()
-                self.content_area.content = new_screen
+                self.content_area.content = ft.Column([new_screen], scroll=ft.ScrollMode.AUTO, expand=True)
                 
                 # Re-enable button
                 sync_button.disabled = False
@@ -1259,7 +1266,7 @@ class ESPPApp:
             # Clear lots for new date
             self.calc2_lots = [{'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0}]
             # Refresh screen
-            self.content_area.content = self._build_calculator2_screen()
+            self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
             self.page.update()
         else:
             self._log("Please enter a transfer date", "warning")
@@ -1312,7 +1319,7 @@ class ESPPApp:
         self.calc2_lots = []
         
         # Refresh screen
-        self.content_area.content = self._build_calculator2_screen()
+        self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
         self.page.update()
     
     def _show_completed_details(self, index: int):
@@ -1440,7 +1447,7 @@ class ESPPApp:
         self._log(f"Editing: {item.get('date', '')} - make changes and click 'Mark as Done'", "info")
         
         # Refresh screen
-        self.content_area.content = self._build_calculator2_screen()
+        self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
         self.page.update()
     
     def _delete_completed_date(self, index: int):
@@ -1463,7 +1470,7 @@ class ESPPApp:
             self._log(f"Deleted: {date_str}", "warning")
             
             # Refresh screen
-            self.content_area.content = self._build_calculator2_screen()
+            self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
             self.page.update()
         
         def on_cancel(e):
