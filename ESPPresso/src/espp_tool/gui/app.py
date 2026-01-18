@@ -11,8 +11,32 @@ from typing import Optional, List
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+import threading
 
 from .theme import Colors, Spacing, Typography
+
+
+def fetch_ibm_price() -> tuple[float | None, str]:
+    """
+    Fetch current IBM stock price using yfinance.
+    Returns (price, status_message)
+    """
+    try:
+        import yfinance as yf
+        ticker = yf.Ticker("IBM")
+        # Get current price from fast_info (faster than history)
+        price = ticker.fast_info.get('lastPrice')
+        if price and price > 0:
+            return float(price), "Live"
+        # Fallback to history if fast_info fails
+        hist = ticker.history(period="1d")
+        if not hist.empty:
+            return float(hist['Close'].iloc[-1]), "Live"
+        return None, "No data"
+    except ImportError:
+        return None, "yfinance not installed"
+    except Exception as e:
+        return None, f"Error: {str(e)[:30]}"
 
 
 class ESPPApp:
@@ -39,6 +63,11 @@ class ESPPApp:
         self.calc2_lots = []  # List of {acq_date, quantity, fmv, total_cost}
         self.calc2_completed_dates = []  # List of {date, lots_count, completed_at}
         
+        # IBM Stock price state
+        self.ibm_price: Optional[float] = None
+        self.ibm_price_status: str = "Not loaded"
+        self.ibm_price_manual: Optional[float] = None  # Manual override
+        
         # Load completed dates from file
         self._load_calc2_data()
     
@@ -64,6 +93,106 @@ class ESPPApp:
         page.update()
         
         self._log("ESPPresso GUI started ☕", "success")
+        
+        # Fetch IBM price in background (after UI is ready)
+        self._fetch_ibm_price_async()
+    
+    def _fetch_ibm_price_async(self):
+        """Fetch IBM price in background thread"""
+        import time
+        
+        def fetch():
+            # Wait for UI to be fully initialized
+            time.sleep(2)
+            
+            try:
+                if self.log_column:
+                    self._log("Fetching IBM stock price...", "info")
+                
+                price, status = fetch_ibm_price()
+                self.ibm_price = price
+                self.ibm_price_status = status
+                
+                if self.log_column:
+                    if price:
+                        self._log(f"IBM: ${price:.2f} ({status})", "success")
+                    else:
+                        self._log(f"Could not fetch IBM price: {status}", "warning")
+                
+                # Refresh sync screen if visible
+                if self.current_screen_index == 0 and self.page and self.content_area:
+                    self.content_area.content = self._build_sync_screen()
+                    self.page.update()
+            except Exception as e:
+                pass  # UI not ready yet, ignore
+        
+        thread = threading.Thread(target=fetch, daemon=True)
+        thread.start()
+    
+    def _refresh_ibm_price(self, e=None):
+        """Refresh IBM price on button click"""
+        self._fetch_ibm_price_async()
+    
+    def _on_manual_price_change(self, e):
+        """Handle manual IBM price input"""
+        try:
+            val = float(e.control.value)
+            if val > 0:
+                self.ibm_price_manual = val
+                self.ibm_price = val
+                self.ibm_price_status = "Manual"
+                self._log(f"IBM price set manually: ${val:.2f}", "info")
+                self.content_area.content = self._build_sync_screen()
+                self.page.update()
+        except ValueError:
+            pass  # Invalid input, ignore
+    
+    def _show_manual_price_dialog(self, e):
+        """Show dialog for manual IBM price input"""
+        price_field = ft.TextField(
+            hint_text="e.g., 250.00",
+            width=150,
+            text_size=14,
+            content_padding=10,
+            autofocus=True,
+            input_filter=ft.InputFilter(allow=True, regex_string=r"[0-9\.]", replacement_string=""),
+        )
+        
+        def on_submit(e):
+            try:
+                val = float(price_field.value)
+                if val > 0:
+                    self.ibm_price_manual = val
+                    self.ibm_price = val
+                    self.ibm_price_status = "Manual"
+                    self._log(f"IBM price set manually: ${val:.2f}", "info")
+                    self.page.close(dialog)
+                    self.content_area.content = self._build_sync_screen()
+                    self.page.update()
+            except ValueError:
+                pass
+        
+        def on_cancel(e):
+            self.page.close(dialog)
+        
+        dialog = ft.AlertDialog(
+            title=ft.Text("Enter IBM Price Manually", size=16),
+            content=ft.Column([
+                ft.Text("Enter the current IBM stock price:", size=13, color=Colors.TEXT_SECONDARY),
+                price_field,
+            ], tight=True, spacing=12),
+            actions=[
+                ft.TextButton("Cancel", on_click=on_cancel),
+                ft.ElevatedButton("Set Price", on_click=on_submit, bgcolor=Colors.RED),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        
+        self.page.open(dialog)
+    
+    def _get_current_ibm_price(self) -> Optional[float]:
+        """Get current IBM price (manual override takes precedence)"""
+        return self.ibm_price_manual if self.ibm_price_manual else self.ibm_price
     
     def _load_sync_data(self):
         """Load the most recent sync data if available"""
@@ -275,13 +404,36 @@ class ESPPApp:
         """Build the sync screen"""
         # Stats
         purchases = str(len(self.sync_data.calculated_lots)) if self.sync_data else "—"
-        shares = f"{self.sync_data.total_shares:.2f}" if self.sync_data else "—"
+        total_shares = self.sync_data.total_shares if self.sync_data else 0
+        shares = f"{total_shares:.2f}" if self.sync_data else "—"
         
         # Calculate estimated value (sum of all cost bases)
+        est_value_num = 0
         est_value = "—"
         if self.sync_data and self.sync_data.calculated_lots:
-            total_value = sum(float(lot.cost_basis) for lot in self.sync_data.calculated_lots)
-            est_value = f"${total_value:,.0f}"
+            est_value_num = sum(float(lot.cost_basis) for lot in self.sync_data.calculated_lots)
+            est_value = f"${est_value_num:,.0f}"
+        
+        # Calculate market value (total shares × current IBM price)
+        current_price = self._get_current_ibm_price()
+        market_value = "—"
+        market_value_num = 0
+        if current_price and total_shares:
+            market_value_num = total_shares * current_price
+            market_value = f"${market_value_num:,.0f}"
+        
+        # Calculate return percentage
+        return_pct = "—"
+        return_color = Colors.TEXT_SECONDARY
+        if est_value_num > 0 and market_value_num > 0:
+            gain = market_value_num - est_value_num
+            pct = (gain / est_value_num) * 100
+            if pct >= 0:
+                return_pct = f"+{pct:.1f}%"
+                return_color = Colors.SUCCESS
+            else:
+                return_pct = f"{pct:.1f}%"
+                return_color = Colors.RED
         
         # Last sync timestamp
         last_sync = "Never"
@@ -299,13 +451,16 @@ class ESPPApp:
                 last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
         
         return ft.Column([
-            # Header
+            # Header with IBM price
             ft.Row([
                 ft.Column([
                     ft.Text("📊 Sync from EquatePlus", size=24, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
                     ft.Text("Extract your ESPP purchase history", size=13, color=Colors.TEXT_SECONDARY),
                 ], spacing=4),
                 ft.Container(expand=True),
+                # IBM Price display
+                self._build_ibm_price_widget(),
+                ft.Container(width=12),
                 ft.Container(
                     content=ft.Text("READ-ONLY", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
                     bgcolor=Colors.SUCCESS,
@@ -315,16 +470,15 @@ class ESPPApp:
             ]),
             ft.Container(height=Spacing.LG),
             
-            # Stats row
+            # Stats row - all 6 cards in one responsive row
             ft.Row([
                 self._stat_card(purchases, "Purchases", "📋", Colors.RED),
-                ft.Container(width=Spacing.MD),
                 self._stat_card(shares, "Total Shares", "📈", Colors.SUCCESS),
-                ft.Container(width=Spacing.MD),
-                self._stat_card(est_value, "Est. Value", "💵", Colors.WARNING),
-                ft.Container(width=Spacing.MD),
-                self._stat_card(last_sync, "Last Sync", "🕐", Colors.INFO),
-            ]),
+                self._stat_card(est_value, "Cost Basis", "💵", Colors.WARNING),
+                self._stat_card(market_value, "Market Value", "💰", Colors.INFO),
+                self._stat_card_colored(return_pct, "Return", "🚀", return_color),
+                self._stat_card(last_sync, "Last Sync", "🕐", Colors.TEXT_SECONDARY),
+            ], spacing=12, wrap=True),
             ft.Container(height=Spacing.LG),
             
             # Main content
@@ -337,24 +491,85 @@ class ESPPApp:
             ], expand=True),
         ], expand=True)
     
+    def _build_ibm_price_widget(self):
+        """Build IBM price display with refresh and manual input"""
+        current_price = self._get_current_ibm_price()
+        price_text = f"${current_price:.2f}" if current_price else "—"
+        status_color = Colors.SUCCESS if self.ibm_price_status == "Live" else (
+            Colors.WARNING if self.ibm_price_status == "Manual" else Colors.TEXT_TERTIARY
+        )
+        
+        return ft.Container(
+            content=ft.Row([
+                ft.Column([
+                    ft.Row([
+                        ft.Text("IBM", size=11, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                        ft.Text("●", size=8, color=status_color),
+                    ], spacing=4),
+                    ft.Text(price_text, size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.END),
+                ft.Container(width=8),
+                ft.Column([
+                    ft.TextButton(
+                        content=ft.Text("🔄", size=14),
+                        tooltip="Refresh IBM price",
+                        on_click=self._refresh_ibm_price,
+                        style=ft.ButtonStyle(padding=2),
+                    ),
+                    ft.TextButton(
+                        content=ft.Text("✏️", size=12),
+                        tooltip="Enter price manually",
+                        on_click=self._show_manual_price_dialog,
+                        style=ft.ButtonStyle(padding=2),
+                    ),
+                ], spacing=0),
+            ], spacing=0),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=8,
+            padding=ft.padding.symmetric(horizontal=12, vertical=6),
+            border=ft.border.all(1, Colors.BORDER),
+        )
+    
+    def _stat_card_colored(self, value: str, label: str, icon: str, value_color: str):
+        """Create a statistics card with custom value color"""
+        return ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Text(icon, size=24),
+                    ft.Container(expand=True),
+                    ft.Text("●", color=value_color, size=8),
+                ]),
+                ft.Container(height=6),
+                ft.Text(value, size=22, weight=ft.FontWeight.BOLD, color=value_color),
+                ft.Text(label, size=11, color=Colors.TEXT_SECONDARY),
+            ], spacing=2),
+            bgcolor=Colors.BG_SURFACE,
+            border_radius=10,
+            padding=ft.padding.all(12),
+            border=ft.border.all(1, Colors.BORDER),
+            width=160,  # Fixed width for consistent layout
+            height=110,
+        )
+    
     def _stat_card(self, value: str, label: str, icon: str, color: str):
         """Create a statistics card"""
         return ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Text(icon, size=28),
+                    ft.Text(icon, size=24),
                     ft.Container(expand=True),
-                    ft.Text("●", color=color, size=10),
+                    ft.Text("●", color=color, size=8),
                 ]),
-                ft.Container(height=8),
-                ft.Text(value, size=28, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                ft.Text(label, size=13, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=6),
+                ft.Text(value, size=22, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text(label, size=11, color=Colors.TEXT_SECONDARY),
             ], spacing=2),
             bgcolor=Colors.BG_SURFACE,
-            border_radius=12,
-            padding=Spacing.LG,
+            border_radius=10,
+            padding=ft.padding.all(12),
             border=ft.border.all(1, Colors.BORDER),
-            expand=True,
+            width=160,  # Fixed width for consistent layout
+            height=110,
         )
     
     def _build_sync_control_card(self):
@@ -1653,6 +1868,10 @@ class ESPPApp:
     
     def _log(self, message: str, type: str = "info"):
         """Add log entry with text wrapping"""
+        # Guard: ensure log_column is initialized
+        if not self.log_column:
+            return
+            
         colors = {
             "success": Colors.SUCCESS,
             "warning": Colors.WARNING,
