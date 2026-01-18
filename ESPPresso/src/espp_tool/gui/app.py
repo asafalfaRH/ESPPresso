@@ -407,12 +407,20 @@ class ESPPApp:
         total_shares = self.sync_data.total_shares if self.sync_data else 0
         shares = f"{total_shares:.2f}" if self.sync_data else "—"
         
-        # Calculate estimated value (sum of all cost bases)
-        est_value_num = 0
-        est_value = "—"
+        # Calculate FMV cost basis (sum of FMV × quantity) - for IBKR
+        fmv_cost_basis_num = 0
+        fmv_cost_basis = "—"
         if self.sync_data and self.sync_data.calculated_lots:
-            est_value_num = sum(float(lot.cost_basis) for lot in self.sync_data.calculated_lots)
-            est_value = f"${est_value_num:,.0f}"
+            fmv_cost_basis_num = sum(float(lot.cost_basis) for lot in self.sync_data.calculated_lots)
+            fmv_cost_basis = f"${fmv_cost_basis_num:,.0f}"
+        
+        # Calculate total paid (sum of discounted price × quantity) - what you actually paid
+        total_paid_num = 0
+        total_paid = "—"
+        if self.sync_data and self.sync_data.calculated_lots:
+            # Discounted price = FMV × 0.85
+            total_paid_num = sum(float(lot.fmv) * 0.85 * float(lot.quantity) for lot in self.sync_data.calculated_lots)
+            total_paid = f"${total_paid_num:,.0f}"
         
         # Calculate market value (total shares × current IBM price)
         current_price = self._get_current_ibm_price()
@@ -423,12 +431,12 @@ class ESPPApp:
             market_value_num = float(total_shares) * current_price
             market_value = f"${market_value_num:,.0f}"
         
-        # Calculate return percentage
+        # Calculate return percentage (based on FMV cost basis)
         return_pct = "—"
         return_color = Colors.TEXT_SECONDARY
-        if est_value_num > 0 and market_value_num > 0:
-            gain = market_value_num - est_value_num
-            pct = (gain / est_value_num) * 100
+        if fmv_cost_basis_num > 0 and market_value_num > 0:
+            gain = market_value_num - fmv_cost_basis_num
+            pct = (gain / fmv_cost_basis_num) * 100
             if pct >= 0:
                 return_pct = f"+{pct:.1f}%"
                 return_color = Colors.SUCCESS
@@ -471,15 +479,16 @@ class ESPPApp:
             ]),
             ft.Container(height=Spacing.LG),
             
-            # Stats row - all 6 cards in one responsive row
+            # Stats row - 7 cards in responsive rows
             ft.Row([
                 self._stat_card(purchases, "Purchases", "📋", Colors.RED),
                 self._stat_card(shares, "Total Shares", "📈", Colors.SUCCESS),
-                self._stat_card(est_value, "Cost Basis", "💵", Colors.WARNING),
-                self._stat_card(market_value, "Market Value", "💰", Colors.INFO),
+                self._stat_card(total_paid, "Total Paid", "💸", Colors.WARNING),
+                self._stat_card(fmv_cost_basis, "FMV Cost Basis", "💵", Colors.INFO),
+                self._stat_card(market_value, "Market Value", "💰", Colors.SUCCESS),
                 self._stat_card_colored(return_pct, "Return", "🚀", return_color),
                 self._stat_card(last_sync, "Last Sync", "🕐", Colors.TEXT_SECONDARY),
-            ], spacing=12, wrap=True),
+            ], spacing=10, wrap=True),
             ft.Container(height=Spacing.LG),
             
             # Main content
