@@ -650,18 +650,24 @@ class ESPPApp:
             for lot in current_lots:
                 # Format date as string (acquisition_date is a date object)
                 date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+                qty = float(lot.quantity)
                 fmv = float(lot.fmv)
                 # Cost Basis per share = discounted price (FMV × 0.85)
-                cost_basis_per_share = fmv * 0.85
+                cost_per_share = fmv * 0.85
+                # Totals
+                total_cost = qty * cost_per_share
+                total_fmv = qty * fmv
                 rows.append(
                     ft.Container(
                         content=ft.Row([
-                            ft.Text(date_str, size=12, color=Colors.TEXT_PRIMARY, width=90),
-                            ft.Text(f"{lot.quantity:.2f}", size=12, color=Colors.TEXT_SECONDARY, width=60),
-                            ft.Text(f"${cost_basis_per_share:.2f}", size=12, color=Colors.WARNING, width=75),
-                            ft.Text(f"${fmv:.2f}", size=12, color=Colors.SUCCESS, width=75),
+                            ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=80),
+                            ft.Text(f"{qty:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=50),
+                            ft.Text(f"${cost_per_share:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
+                            ft.Text(f"${fmv:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
+                            ft.Text(f"${total_cost:.2f}", size=11, color=Colors.WARNING, width=75),
+                            ft.Text(f"${total_fmv:.2f}", size=11, color=Colors.SUCCESS, width=75),
                         ]),
-                        padding=ft.padding.symmetric(vertical=8, horizontal=12),
+                        padding=ft.padding.symmetric(vertical=6, horizontal=10),
                         border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
                     )
                 )
@@ -701,12 +707,14 @@ class ESPPApp:
                 # Table header
                 ft.Container(
                     content=ft.Row([
-                        ft.Text("Date", size=11, color=Colors.TEXT_TERTIARY, width=90),
-                        ft.Text("Qty", size=11, color=Colors.TEXT_TERTIARY, width=60),
-                        ft.Text("Cost/Share", size=11, color=Colors.TEXT_TERTIARY, width=75),
-                        ft.Text("FMV/Share", size=11, color=Colors.TEXT_TERTIARY, width=75),
+                        ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=80),
+                        ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=50),
+                        ft.Text("Cost/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                        ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                        ft.Text("Total Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                        ft.Text("Total FMV", size=10, color=Colors.TEXT_TERTIARY, width=75),
                     ]),
-                    padding=ft.padding.symmetric(vertical=8, horizontal=12),
+                    padding=ft.padding.symmetric(vertical=6, horizontal=10),
                     bgcolor=Colors.BG_ELEVATED,
                 ),
                 # Table rows
