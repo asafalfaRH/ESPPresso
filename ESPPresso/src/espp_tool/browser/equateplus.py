@@ -115,11 +115,18 @@ class EquatePlusReader:
         self.browser = await playwright.chromium.launch(
             headless=self.headless,
             slow_mo=self.slow_mo,
+            args=[
+                '--start-maximized',           # Start maximized
+                '--window-position=100,100',   # Position window at top-left
+                '--disable-gpu-sandbox',       # For WSL2 compatibility
+                '--no-sandbox',                # For WSL2 compatibility
+            ],
         )
         
         self.context = await self.browser.new_context(
             viewport={"width": 1280, "height": 900},
             locale="en-US",
+            no_viewport=True,  # Allow window to be maximized
         )
         
         self.page = await self.context.new_page()
