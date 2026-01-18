@@ -419,7 +419,8 @@ class ESPPApp:
         market_value = "—"
         market_value_num = 0
         if current_price and total_shares:
-            market_value_num = total_shares * current_price
+            # Convert Decimal to float for multiplication
+            market_value_num = float(total_shares) * current_price
             market_value = f"${market_value_num:,.0f}"
         
         # Calculate return percentage
