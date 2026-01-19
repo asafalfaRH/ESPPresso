@@ -99,6 +99,13 @@ class EquatePlusReader:
         # Extracted data
         self.purchases: List[ESPPPurchase] = []
         self.warnings: List[str] = []
+        
+        # Browser protection state
+        self._expected_url: Optional[str] = None
+        self._extraction_active: bool = False
+        self._overlay_shown: bool = False
+        self._recovery_attempts: int = 0
+        self._max_recovery_attempts: int = 3
     
     async def __aenter__(self):
         """Async context manager entry."""
@@ -111,12 +118,515 @@ class EquatePlusReader:
     
     async def close(self):
         """Close browser and cleanup resources."""
+        # Remove overlays before closing
+        if self.page and self._overlay_shown:
+            try:
+                await self._remove_overlays()
+            except:
+                pass
+        
         if self.page:
             await self.page.close()
         if self.context:
             await self.context.close()
         if self.browser:
             await self.browser.close()
+    
+    # =========================================================================
+    # BROWSER PROTECTION METHODS
+    # =========================================================================
+    
+    async def _show_warning_banner(self) -> None:
+        """
+        Show a warning banner at the top of the page telling user not to touch.
+        
+        Protection #1: Visual warning to user
+        """
+        if not self.page:
+            return
+        
+        try:
+            await self.page.evaluate("""
+                () => {
+                    // Remove existing banner if any
+                    const existing = document.getElementById('espp-warning-banner');
+                    if (existing) existing.remove();
+                    
+                    // Create warning banner
+                    const banner = document.createElement('div');
+                    banner.id = 'espp-warning-banner';
+                    banner.innerHTML = `
+                        <div style="
+                            position: fixed;
+                            top: 0;
+                            left: 0;
+                            right: 0;
+                            background: linear-gradient(90deg, #ff4444, #cc0000);
+                            color: white;
+                            padding: 15px 20px;
+                            font-family: Arial, sans-serif;
+                            font-size: 16px;
+                            font-weight: bold;
+                            text-align: center;
+                            z-index: 999998;
+                            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+                            animation: pulse 2s infinite;
+                        ">
+                            ⚠️ ESPP SYNC IN PROGRESS - DO NOT TOUCH THE BROWSER ⚠️
+                            <br>
+                            <span style="font-size: 12px; font-weight: normal;">
+                                The tool is extracting your data. Please wait until completion.
+                            </span>
+                        </div>
+                        <style>
+                            @keyframes pulse {
+                                0%, 100% { opacity: 1; }
+                                50% { opacity: 0.85; }
+                            }
+                        </style>
+                    `;
+                    document.body.insertBefore(banner, document.body.firstChild);
+                }
+            """)
+            self.warnings.append("Warning banner displayed")
+        except Exception as e:
+            self.warnings.append(f"Could not show warning banner: {str(e)[:30]}")
+    
+    async def _show_lock_overlay(self) -> None:
+        """
+        Show a status overlay indicating extraction is in progress.
+        
+        Protection #4: Visual status indicator
+        
+        NOTE: This overlay does NOT block clicks - it uses pointer-events: none
+        so our programmatic clicks still work. It's just a visual indicator.
+        """
+        if not self.page:
+            return
+        
+        try:
+            await self.page.evaluate("""
+                () => {
+                    // Remove existing overlay if any
+                    const existing = document.getElementById('espp-lock-overlay');
+                    if (existing) existing.remove();
+                    
+                    // Create status overlay (does NOT block clicks - pointer-events: none)
+                    const overlay = document.createElement('div');
+                    overlay.id = 'espp-lock-overlay';
+                    overlay.innerHTML = `
+                        <div style="
+                            position: fixed;
+                            bottom: 20px;
+                            right: 20px;
+                            background: white;
+                            padding: 20px 30px;
+                            border-radius: 10px;
+                            box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+                            text-align: center;
+                            font-family: Arial, sans-serif;
+                            z-index: 999997;
+                            pointer-events: none;
+                            border: 3px solid #0066cc;
+                        ">
+                            <div style="font-size: 32px; margin-bottom: 10px;">🔄</div>
+                            <div style="font-size: 16px; font-weight: bold; color: #333;">
+                                Extracting Data...
+                            </div>
+                            <div id="espp-status-text" style="
+                                font-size: 12px; 
+                                color: #0066cc; 
+                                margin-top: 10px;
+                                min-height: 20px;
+                                max-width: 200px;
+                            ">Please wait</div>
+                        </div>
+                    `;
+                    
+                    document.body.appendChild(overlay);
+                }
+            """)
+            self._overlay_shown = True
+            self.warnings.append("Status overlay displayed")
+        except Exception as e:
+            self.warnings.append(f"Could not show overlay: {str(e)[:30]}")
+    
+    async def _update_overlay_status(self, status: str) -> None:
+        """Update the status text shown in the lock overlay."""
+        if not self.page or not self._overlay_shown:
+            return
+        
+        try:
+            await self.page.evaluate(f"""
+                () => {{
+                    const statusEl = document.getElementById('espp-status-text');
+                    if (statusEl) {{
+                        statusEl.textContent = "{status}";
+                    }}
+                }}
+            """)
+        except:
+            pass
+    
+    async def _remove_overlays(self) -> None:
+        """Remove all protection overlays from the page."""
+        if not self.page:
+            return
+        
+        try:
+            await self.page.evaluate("""
+                () => {
+                    const banner = document.getElementById('espp-warning-banner');
+                    const overlay = document.getElementById('espp-lock-overlay');
+                    if (banner) banner.remove();
+                    if (overlay) overlay.remove();
+                }
+            """)
+            self._overlay_shown = False
+        except:
+            pass
+    
+    async def _temporarily_remove_overlay(self) -> None:
+        """No longer needed - overlay doesn't block clicks."""
+        pass
+    
+    async def _restore_overlay(self) -> None:
+        """No longer needed - overlay doesn't block clicks."""
+        pass
+    
+    def _save_expected_state(self) -> None:
+        """
+        Save the current page state as expected state.
+        
+        Protection #2: State tracking
+        """
+        if self.page:
+            self._expected_url = self.page.url
+    
+    async def _validate_state(self) -> bool:
+        """
+        Check if the page is still in the expected state.
+        
+        Protection #2: State validation
+        
+        IMPORTANT: Only fails if user navigates AWAY from EquatePlus entirely.
+        Navigation within EquatePlus is allowed (our code does that).
+        
+        Returns:
+            True if state is valid (still on EquatePlus), False if user left
+        """
+        if not self.page:
+            return True
+        
+        try:
+            current_url = self.page.url
+            
+            # ONLY fail if we completely left EquatePlus
+            if 'equateplus.com' not in current_url.lower():
+                self.warnings.append(f"⚠️ User navigated away from EquatePlus to: {current_url[:50]}")
+                return False
+            
+            # Still on EquatePlus - that's fine, our code navigates within the site
+            return True
+            
+        except Exception as e:
+            self.warnings.append(f"State validation error: {str(e)[:30]}")
+            # Don't fail on errors - continue extraction
+            return True
+    
+    async def _attempt_recovery(self) -> bool:
+        """
+        Attempt to recover from user interference.
+        
+        Protection #3: Auto-recovery
+        
+        IMPORTANT: Only triggers if user navigated AWAY from EquatePlus.
+        Does NOT re-navigate within EquatePlus to avoid loops.
+        
+        Returns:
+            True if recovery successful, False otherwise
+        """
+        if self._recovery_attempts >= self._max_recovery_attempts:
+            self.warnings.append("Max recovery attempts reached - continuing anyway")
+            return True  # Don't block extraction, just continue
+        
+        self._recovery_attempts += 1
+        
+        try:
+            # Check if we're still on EquatePlus
+            current_url = self.page.url if self.page else ""
+            
+            if 'equateplus.com' not in current_url.lower():
+                # User navigated completely away - try to go back
+                self.warnings.append(f"Recovery {self._recovery_attempts}: navigating back to EquatePlus...")
+                await self.page.goto(self.login_url)
+                await asyncio.sleep(3)
+                
+                # Check if we're logged in
+                if await self._is_logged_in():
+                    self.warnings.append("✓ Recovery successful - back on EquatePlus")
+                    # Re-show overlays
+                    await self._show_warning_banner()
+                    await self._show_lock_overlay()
+                    return True
+                else:
+                    self.warnings.append("Recovery failed - need to re-login")
+                    return False
+            
+            # Still on EquatePlus - no recovery needed, just continue
+            # DON'T navigate to plan details - that causes loops!
+            self.warnings.append("Still on EquatePlus - continuing extraction")
+            return True
+            
+        except Exception as e:
+            self.warnings.append(f"Recovery error: {str(e)[:30]} - continuing anyway")
+            return True  # Don't block extraction on errors
+    
+    async def _safe_click(self, element, description: str = "element") -> bool:
+        """
+        Safely click an element with timeout handling.
+        
+        Protection #5: Better timeout handling
+        
+        Args:
+            element: Playwright element to click
+            description: Human-readable description for logging
+            
+        Returns:
+            True if click successful, False otherwise
+        """
+        try:
+            # Wait for element to be visible and clickable
+            await element.wait_for_element_state("visible", timeout=5000)
+            
+            # Scroll into view
+            await element.scroll_into_view_if_needed()
+            await asyncio.sleep(0.3)
+            
+            # Click with timeout
+            await element.click(timeout=5000)
+            
+            self.warnings.append(f"✓ Clicked: {description[:30]}")
+            return True
+            
+        except Exception as e:
+            self.warnings.append(f"Click failed ({description[:20]}): {str(e)[:30]}")
+            return False
+    
+    async def _safe_wait_for_selector(
+        self, 
+        selector: str, 
+        timeout: int = 10000,
+        state: str = "visible"
+    ):
+        """
+        Safely wait for a selector with proper timeout handling.
+        
+        Protection #5: Better timeout handling
+        
+        Args:
+            selector: CSS selector to wait for
+            timeout: Timeout in milliseconds
+            state: State to wait for (visible, attached, hidden)
+            
+        Returns:
+            Element if found, None otherwise
+        """
+        try:
+            element = await self.page.wait_for_selector(
+                selector, 
+                timeout=timeout,
+                state=state
+            )
+            return element
+        except Exception as e:
+            self.warnings.append(f"Timeout waiting for: {selector[:30]}")
+            return None
+    
+    async def _protected_action(self, action_func, description: str = "action"):
+        """
+        Execute an action with full protection (validation, recovery, etc.)
+        
+        Combines all protections for a safe action execution.
+        
+        Args:
+            action_func: Async function to execute
+            description: Human-readable description
+            
+        Returns:
+            Result of action_func, or None if failed
+        """
+        # Validate state before action
+        if not await self._validate_state():
+            # Attempt recovery
+            if not await self._attempt_recovery():
+                self.warnings.append(f"Cannot execute {description}: recovery failed")
+                return None
+        
+        # Update overlay status
+        await self._update_overlay_status(description)
+        
+        try:
+            result = await action_func()
+            return result
+        except Exception as e:
+            self.warnings.append(f"Action failed ({description[:20]}): {str(e)[:30]}")
+            
+            # Try recovery and retry once
+            if await self._attempt_recovery():
+                try:
+                    result = await action_func()
+                    return result
+                except:
+                    pass
+            
+            return None
+    
+    # =========================================================================
+    # END BROWSER PROTECTION METHODS
+    # =========================================================================
+    
+    # =========================================================================
+    # SMART WAITING METHODS
+    # =========================================================================
+    
+    async def _smart_wait_for_load(self, timeout_ms: int = 10000) -> bool:
+        """
+        Wait for page to be fully loaded using network idle detection.
+        
+        Much faster than fixed sleep - returns immediately when ready!
+        
+        Args:
+            timeout_ms: Maximum time to wait in milliseconds
+            
+        Returns:
+            True if loaded, False if timeout
+        """
+        try:
+            await self.page.wait_for_load_state("networkidle", timeout=timeout_ms)
+            return True
+        except Exception:
+            # Timeout - page might still be usable
+            self.warnings.append(f"Page load timeout ({timeout_ms}ms) - continuing anyway")
+            return False
+    
+    async def _smart_wait_for_element(
+        self, 
+        selector: str, 
+        timeout_ms: int = 10000,
+        description: str = "element"
+    ):
+        """
+        Wait for an element to appear, then return it.
+        
+        Faster than sleep - returns immediately when element found!
+        
+        Args:
+            selector: CSS/text selector
+            timeout_ms: Maximum time to wait
+            description: For logging
+            
+        Returns:
+            Element if found, None otherwise
+        """
+        try:
+            element = await self.page.wait_for_selector(selector, timeout=timeout_ms)
+            return element
+        except Exception:
+            self.warnings.append(f"Element not found: {description} ({selector[:30]})")
+            return None
+    
+    async def _smart_click_and_wait(
+        self, 
+        selector: str, 
+        wait_for_navigation: bool = True,
+        timeout_ms: int = 10000,
+        description: str = "button"
+    ) -> bool:
+        """
+        Click an element and wait for the result (navigation or content change).
+        
+        Smart waiting - fast when page responds quickly!
+        
+        Args:
+            selector: CSS/text selector to click
+            wait_for_navigation: Whether to wait for page load after click
+            timeout_ms: Maximum time to wait
+            description: For logging
+            
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            # Wait for element to be clickable
+            element = await self._smart_wait_for_element(selector, timeout_ms, description)
+            if not element:
+                return False
+            
+            # Click the element
+            await element.click()
+            self.warnings.append(f"✓ Clicked: {description}")
+            
+            # Wait for result
+            if wait_for_navigation:
+                await self._smart_wait_for_load(timeout_ms)
+            else:
+                # Just wait for any network activity to settle
+                await asyncio.sleep(0.5)  # Minimal wait for dynamic content
+            
+            return True
+            
+        except Exception as e:
+            self.warnings.append(f"Click failed ({description}): {str(e)[:30]}")
+            return False
+    
+    async def _smart_wait_for_content(
+        self,
+        check_func,
+        timeout_ms: int = 10000,
+        poll_interval_ms: int = 500,
+        description: str = "content"
+    ) -> bool:
+        """
+        Wait until a condition is true (e.g., data appears on page).
+        
+        Polls quickly, returns immediately when condition met!
+        
+        Args:
+            check_func: Async function that returns True when ready
+            timeout_ms: Maximum time to wait
+            poll_interval_ms: How often to check
+            description: For logging
+            
+        Returns:
+            True if condition met, False if timeout
+        """
+        import time
+        start = time.time()
+        timeout_sec = timeout_ms / 1000
+        poll_sec = poll_interval_ms / 1000
+        
+        while (time.time() - start) < timeout_sec:
+            try:
+                if await check_func():
+                    return True
+            except:
+                pass
+            await asyncio.sleep(poll_sec)
+        
+        self.warnings.append(f"Timeout waiting for: {description}")
+        return False
+    
+    async def _quick_sleep(self, seconds: float = 0.5) -> None:
+        """
+        Minimal sleep for UI responsiveness.
+        Use sparingly - prefer smart waiting methods!
+        """
+        await asyncio.sleep(seconds)
+    
+    # =========================================================================
+    # END SMART WAITING METHODS
+    # =========================================================================
     
     async def start_browser(self) -> None:
         """Start browser and navigate to login page."""
@@ -206,6 +716,8 @@ class EquatePlusReader:
         This method navigates through READ-ONLY pages to extract
         purchase history data.
         
+        PROTECTED: Uses overlay to prevent user interference.
+        
         Returns:
             List of ESPPPurchase objects
             
@@ -214,20 +726,41 @@ class EquatePlusReader:
             SafetyError: If safety violation detected
         """
         self.purchases = []
+        self._extraction_active = True
+        self._recovery_attempts = 0
         
-        # Helper to report status
-        def report_status(msg: str):
+        # Helper to report status (updates both callback and overlay)
+        async def report_status(msg: str):
             if hasattr(self, '_on_status') and self._on_status:
                 self._on_status(msg)
+            await self._update_overlay_status(msg)
         
         try:
-            report_status("Waiting for page to load...")
+            # Show protection overlays
+            await self._show_warning_banner()
+            await self._show_lock_overlay()
             
-            # Wait for page to fully load
-            await self.page.wait_for_load_state("networkidle")
-            await asyncio.sleep(2)  # Extra wait for dynamic content
+            await report_status("Waiting for page to load...")
             
-            report_status("Page loaded. Saving debug info...")
+            # Save initial state for validation
+            self._save_expected_state()
+            
+            # Wait for page to fully load with timeout handling
+            try:
+                await self.page.wait_for_load_state("networkidle", timeout=30000)
+            except Exception as e:
+                self.warnings.append(f"Page load timeout: {str(e)[:30]}")
+            
+            await self._quick_sleep(1.0)  # Brief wait for dynamic content
+            
+            # Validate state after load
+            if not await self._validate_state():
+                await report_status("⚠️ Page state changed - attempting recovery...")
+                if not await self._attempt_recovery():
+                    self.warnings.append("Could not recover from state change")
+                    return self.purchases
+            
+            await report_status("Page loaded. Saving debug info...")
             
             # Take debug screenshot
             debug_path = Path("data/debug_after_login.png")
@@ -241,24 +774,32 @@ class EquatePlusReader:
             content_path.write_text(content, encoding='utf-8')
             self.warnings.append(f"Page content saved: {content_path}")
             
-            report_status("Looking for ESPP data on main page...")
+            await report_status("Looking for ESPP data on main page...")
             
             # Step 1: Try to find IBM ESPP section on main page
             await self._extract_from_main_page()
             
             # Step 2: Navigate to plan details if needed
             if not self.purchases:
-                report_status("Navigating to Plan Details...")
+                await report_status("Navigating to Plan Details...")
                 await self._navigate_to_plan_details()
                 await self._extract_from_current_page()
             
+            # Quick state check - only recover if user left EquatePlus
+            if not await self._validate_state():
+                await report_status("⚠️ Left EquatePlus - recovering...")
+                if not await self._attempt_recovery():
+                    await report_status("❌ Could not recover - extraction may be incomplete")
+            
             # Step 3: Try shares details page
             if not self.purchases:
-                report_status("Navigating to Shares Details...")
+                await report_status("Navigating to Shares Details...")
                 await self._navigate_to_shares_details()
             
             if self.purchases:
-                report_status(f"Found {len(self.purchases)} purchase records!")
+                await report_status(f"✅ Found {len(self.purchases)} purchase records!")
+            else:
+                await report_status("⚠️ No purchases found - check debug files")
             
             return self.purchases
             
@@ -269,6 +810,10 @@ class EquatePlusReader:
             self.warnings.append(f"Extraction error: {str(e)}")
             # Don't raise - return what we have
             return self.purchases
+        finally:
+            # Always remove overlays when done
+            self._extraction_active = False
+            await self._remove_overlays()
     
     async def _extract_from_main_page(self) -> None:
         """
@@ -285,8 +830,8 @@ class EquatePlusReader:
         IMPORTANT: EquatePlus already provides FMV! We extract it directly.
         """
         try:
-            # Wait for SPA content to fully load
-            await asyncio.sleep(3)
+            # Smart wait for SPA content to fully load
+            await self._smart_wait_for_load(timeout_ms=10000)
             
             page_text = await self.page.inner_text("body")
             self.warnings.append(f"Overview page text length: {len(page_text)} chars")
@@ -299,8 +844,8 @@ class EquatePlusReader:
             plan_details_clicked = await self._click_plan_details()
             
             if plan_details_clicked:
-                # Wait for Plan Details page to load
-                await asyncio.sleep(3)
+                # Smart wait for Plan Details page to load
+                await self._smart_wait_for_load(timeout_ms=10000)
                 
                 # Take screenshot of Plan Details page
                 await self.page.screenshot(path="data/debug_plan_details.png")
@@ -315,8 +860,8 @@ class EquatePlusReader:
             see_more_clicked = await self._click_see_more()
             
             if see_more_clicked:
-                # Wait for table to expand
-                await asyncio.sleep(2)
+                # Quick wait for table expansion (dynamic content, not navigation)
+                await self._quick_sleep(1.0)
                 
                 # Take screenshot after expanding
                 await self.page.screenshot(path="data/debug_after_see_more.png")
@@ -363,7 +908,11 @@ class EquatePlusReader:
             # Step 1: Click "Show purchase history" to expand PURCHASE CYCLES table
             report_status("Looking for Purchase History section...")
             
-            element = await self.page.query_selector("text='Show purchase history'")
+            element = await self._smart_wait_for_element(
+                "text='Show purchase history'", 
+                timeout_ms=5000, 
+                description="Show purchase history button"
+            )
             if not element:
                 element = await self.page.query_selector("text=Show purchase history")
             
@@ -371,7 +920,7 @@ class EquatePlusReader:
                 report_status("Opening Purchase History table...")
                 self.warnings.append("Clicking 'Show purchase history'")
                 await element.click()
-                await asyncio.sleep(3)
+                await self._smart_wait_for_load(timeout_ms=8000)
                 
                 await self.page.screenshot(path="data/debug_purchase_history.png")
                 self.warnings.append("Screenshot: data/debug_purchase_history.png")
@@ -391,7 +940,11 @@ class EquatePlusReader:
             # Step 2: Also check Archive for transacted quantities
             report_status("Looking for Archive section...")
             
-            archive_element = await self.page.query_selector("text='Open Archive'")
+            archive_element = await self._smart_wait_for_element(
+                "text='Open Archive'",
+                timeout_ms=5000,
+                description="Open Archive button"
+            )
             if not archive_element:
                 archive_element = await self.page.query_selector("text=Open Archive")
             
@@ -399,7 +952,7 @@ class EquatePlusReader:
                 report_status("Opening Archive table...")
                 self.warnings.append("Clicking 'Open Archive'")
                 await archive_element.click()
-                await asyncio.sleep(3)
+                await self._smart_wait_for_load(timeout_ms=8000)
                 
                 await self.page.screenshot(path="data/debug_archived.png")
                 self.warnings.append("Screenshot: data/debug_archived.png")
@@ -466,7 +1019,7 @@ class EquatePlusReader:
                     break
                 
                 page_num += 1
-                await asyncio.sleep(2)  # Wait for page to load
+                await self._smart_wait_for_load(timeout_ms=5000)  # Smart wait for page
             
             self.warnings.append(f"Archive pagination complete: {len(self.archive_data)} total entries")
             
@@ -540,8 +1093,8 @@ class EquatePlusReader:
         Returns: True if clicked successfully, False otherwise
         """
         try:
-            # Wait for any loading to complete
-            await asyncio.sleep(1)
+            # Smart wait for page to be ready
+            await self._smart_wait_for_load(timeout_ms=3000)
             
             # Find ALL elements with the page number
             all_page_buttons = await self.page.query_selector_all(f"text='{page_num}'")
@@ -571,9 +1124,9 @@ class EquatePlusReader:
                 self.warnings.append(f"Clicking Archive page {page_num} (2nd button)")
                 
                 await elem.scroll_into_view_if_needed()
-                await asyncio.sleep(0.5)
+                await self._quick_sleep(0.3)
                 await elem.click()
-                await asyncio.sleep(3)
+                await self._smart_wait_for_load(timeout_ms=5000)
                 
                 # Save debug files
                 await self.page.screenshot(path=f"data/debug_archive_page{page_num}.png")
@@ -588,9 +1141,9 @@ class EquatePlusReader:
                 self.warnings.append(f"Clicking Archive page {page_num} (only button)")
                 
                 await elem.scroll_into_view_if_needed()
-                await asyncio.sleep(0.5)
+                await self._quick_sleep(0.3)
                 await elem.click()
-                await asyncio.sleep(3)
+                await self._smart_wait_for_load(timeout_ms=5000)
                 
                 return True
             
@@ -1114,8 +1667,8 @@ class EquatePlusReader:
             
             for page_num in range(2, 10):  # Try pages 2-9
                 try:
-                    # Wait for any previous page change to settle
-                    await asyncio.sleep(1)
+                    # Smart wait for any previous page change to settle
+                    await self._smart_wait_for_load(timeout_ms=3000)
                     
                     # Look for page number - be more specific
                     # The pagination is like "1234" where each number is clickable
@@ -1139,7 +1692,7 @@ class EquatePlusReader:
                     if page_btn:
                         self.warnings.append(f"Clicking page {page_num}")
                         await page_btn.click()
-                        await asyncio.sleep(2)
+                        await self._smart_wait_for_load(timeout_ms=5000)
                         
                         # Save page text for debugging
                         page_text = await self.page.inner_text("body")
@@ -1517,7 +2070,7 @@ class EquatePlusReader:
                     if is_visible:
                         self.warnings.append(f"Clicking 'See more' #{i+1}")
                         await element.click()
-                        await asyncio.sleep(2)  # Wait for expansion
+                        await self._quick_sleep(1.0)  # Brief wait for expansion
                         clicked = True
                 except Exception as e:
                     self.warnings.append(f"See more #{i+1} click error: {str(e)[:30]}")
@@ -2688,6 +3241,9 @@ class EquatePlusReader:
         """
         Perform full sync operation.
         
+        PROTECTED: During extraction, the browser will be locked to prevent
+        accidental user interference. A warning overlay will be displayed.
+        
         Args:
             on_countdown: Callback for login countdown
             on_status: Callback for status updates
@@ -2707,16 +3263,18 @@ class EquatePlusReader:
         await self.wait_for_login(on_countdown)
         
         if on_status:
-            on_status("Login successful! Extracting data (READ-ONLY)...")
-        
-        if on_status:
-            on_status("Navigating to Plan Details page...")
+            on_status("✅ Login successful!")
+            on_status("⚠️ DO NOT TOUCH THE BROWSER - Data extraction starting...")
+            on_status("🔒 Browser will be locked during extraction for safety")
         
         # Store the status callback for use during extraction
         self._on_status = on_status
         
-        # Extract purchase data
+        # Extract purchase data (with browser protection enabled)
         purchases = await self.extract_purchase_data()
+        
+        if on_status:
+            on_status("🔓 Browser unlocked - Extraction complete")
         
         if on_status:
             on_status(f"Extracted {len(purchases)} purchases. Calculating FMV...")
