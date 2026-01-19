@@ -47,7 +47,17 @@ class EquatePlusReader:
     
     # EquatePlus page identifiers
     LOGIN_URL = "https://www.na.equateplus.com/EquatePlusParticipant2/?login"
-    HOME_INDICATORS = ["IBM Employee Stock Purchase Plan", "Overview", "Dashboard"]
+    # Multiple variants to handle different locales and page variations
+    HOME_INDICATORS = [
+        "IBM Employees Stock Purchase Plan",   # Plural form
+        "IBM Employee Stock Purchase Plan",    # Singular form
+        "Stock Purchase Plan",                 # Partial match
+        "ESPP",                                # Common abbreviation
+        "Overview",                            # Dashboard indicators
+        "Dashboard",
+        "My Holdings",                         # Alternative page indicators
+        "Portfolio",
+    ]
     
     def __init__(
         self,
@@ -916,49 +926,89 @@ class EquatePlusReader:
         Extract from PURCHASE CYCLES table which has full price data.
         
         Table format (tab-separated, may span multiple lines):
-        "1 באוק׳ 2025	Allocated	$ 1,522.88	$ 1,522.88	$ 240.87	6.32241"
+        - English: "1 Jan 2026  Allocated  US$ 1,302.18  US$ 1,302.18  US$ 254.04  5.12588"
+        - Hebrew:  "1 באוק׳ 2025  Allocated  $ 1,522.88  $ 1,522.88  $ 240.87  6.32241"
         
         Columns:
-        - Contribution date
+        - Contribution date (English or Hebrew format)
         - Status (Allocated)
         - Contribution amount
         - Amount available
-        - Purchase price (in $100-$300 range) ← THIS IS THE PRICE WE NEED
-        - Purchased shares (decimal like 6.32241)
+        - Purchase price (in $100-$500 range) ← THIS IS THE PRICE WE NEED
+        - Purchased shares (decimal like 5.12588)
+        
+        Handles multiple locales and currency formats (US$, $, USD, etc.)
         """
         import re
         
         try:
             page_text = await self.page.inner_text("body")
             
-            # The text is formatted with tabs and newlines mixed
-            # Join all text and look for the pattern:
-            # "Date Allocated $amount $amount $price quantity"
+            # Normalize whitespace for easier pattern matching
+            normalized_text = page_text.replace('\n', ' ').replace('\t', ' ')
+            normalized_text = re.sub(r'\s+', ' ', normalized_text)
             
-            # Find all "Allocated" entries with surrounding context
-            # Pattern: Hebrew date + "Allocated" + dollar amounts + quantity
-            pattern = r'(\d{1,2}\s+ב[א-ת]+׳?\s+\d{4})\s+Allocated\s+\$\s*([\d,]+\.?\d*)\s*\$?\s*([\d,]+\.?\d*)\s*\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            all_matches = []
             
-            matches = re.findall(pattern, page_text.replace('\n', ' ').replace('\t', ' '))
+            # Pattern 1: English dates with US$ format
+            # Example: "1 Jan 2026 Allocated US$ 1,302.18 US$ 1,302.18 US$ 254.04 5.12588"
+            english_us_pattern = r'(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\s+Allocated\s+US\$\s*([\d,]+\.?\d*)\s*US\$\s*([\d,]+\.?\d*)\s*US\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            matches = re.findall(english_us_pattern, normalized_text, re.IGNORECASE)
+            if matches:
+                self.warnings.append(f"English US$ pattern: found {len(matches)} matches")
+                all_matches.extend(matches)
             
-            self.warnings.append(f"Found {len(matches)} purchase cycle matches")
+            # Pattern 2: English dates with $ format (no US prefix)
+            # Example: "1 Jan 2026 Allocated $ 1,302.18 $ 1,302.18 $ 254.04 5.12588"
+            english_dollar_pattern = r'(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\s+Allocated\s+\$\s*([\d,]+\.?\d*)\s*\$\s*([\d,]+\.?\d*)\s*\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            matches = re.findall(english_dollar_pattern, normalized_text, re.IGNORECASE)
+            if matches:
+                self.warnings.append(f"English $ pattern: found {len(matches)} matches")
+                all_matches.extend(matches)
             
-            for match in matches:
+            # Pattern 3: Hebrew dates with US$ format
+            # Example: "1 באוק׳ 2025 Allocated US$ 1,522.88 US$ 1,522.88 US$ 240.87 6.32241"
+            hebrew_us_pattern = r'(\d{1,2}\s+ב?[א-ת]+׳?\s+\d{4})\s+Allocated\s+US\$\s*([\d,]+\.?\d*)\s*US\$\s*([\d,]+\.?\d*)\s*US\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            matches = re.findall(hebrew_us_pattern, normalized_text)
+            if matches:
+                self.warnings.append(f"Hebrew US$ pattern: found {len(matches)} matches")
+                all_matches.extend(matches)
+            
+            # Pattern 4: Hebrew dates with $ format (original pattern)
+            # Example: "1 באוק׳ 2025 Allocated $ 1,522.88 $ 1,522.88 $ 240.87 6.32241"
+            hebrew_dollar_pattern = r'(\d{1,2}\s+ב?[א-ת]+׳?\s+\d{4})\s+Allocated\s+\$\s*([\d,]+\.?\d*)\s*\$?\s*([\d,]+\.?\d*)\s*\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            matches = re.findall(hebrew_dollar_pattern, normalized_text)
+            if matches:
+                self.warnings.append(f"Hebrew $ pattern: found {len(matches)} matches")
+                all_matches.extend(matches)
+            
+            # Pattern 5: Generic flexible pattern (fallback)
+            # Matches any date-like string followed by Allocated and currency amounts
+            generic_pattern = r'(\d{1,2}[/\-\s]+\w+[/\-\s]+\d{4})\s+Allocated\s+(?:US\s*)?\$?\s*([\d,]+\.?\d*)\s*(?:US\s*)?\$?\s*([\d,]+\.?\d*)\s*(?:US\s*)?\$\s*([\d,]+\.?\d*)\s*([\d.]+)'
+            matches = re.findall(generic_pattern, normalized_text, re.IGNORECASE)
+            if matches:
+                self.warnings.append(f"Generic pattern: found {len(matches)} matches")
+                all_matches.extend(matches)
+            
+            self.warnings.append(f"Total purchase cycle matches: {len(all_matches)}")
+            
+            for match in all_matches:
                 try:
                     date_str, contrib1, contrib2, price_str, qty_str = match
                     
-                    # Parse date
+                    # Parse date using flexible parser
                     acquisition_date = self._parse_hebrew_date(date_str)
                     if not acquisition_date:
+                        self.warnings.append(f"Could not parse date: {date_str[:30]}")
                         continue
                     
                     # Price is the third dollar amount (contribution, available, PRICE)
                     purchase_price = Decimal(price_str.replace(',', ''))
                     quantity = Decimal(qty_str)
                     
-                    # Validate price is in expected range ($100-$500)
-                    if not (Decimal("100") < purchase_price < Decimal("500")):
-                        self.warnings.append(f"Skipping invalid price: ${purchase_price}")
+                    # Validate price is in expected range ($50-$1000 to be more flexible)
+                    if not (Decimal("50") < purchase_price < Decimal("1000")):
+                        self.warnings.append(f"Skipping unusual price: ${purchase_price}")
                         continue
                     
                     # Check for duplicates
@@ -989,27 +1039,42 @@ class EquatePlusReader:
         """
         Parse a purchase cycle line.
         
-        Example: "1 באוק׳ 2025	Allocated	$ 1,522.88	$ 1,522.88	$ 240.87	6.32241"
+        Examples (multiple locales/formats):
+        - Hebrew: "1 באוק׳ 2025  Allocated  $ 1,522.88  $ 1,522.88  $ 240.87  6.32241"
+        - English: "1 Jan 2026  Allocated  US$ 1,302.18  US$ 1,302.18  US$ 254.04  5.12588"
+        
+        Handles multiple currency formats: $, US$, USD, etc.
         """
         import re
         
         try:
-            # Extract date
+            # Extract date using flexible parser
             acquisition_date = self._parse_hebrew_date(line)
             if not acquisition_date:
                 return None
             
-            # Find all dollar amounts (contribution, available, price)
-            dollar_amounts = re.findall(r'\$\s*([\d,]+\.?\d*)', line)
-            dollar_amounts = [Decimal(a.replace(',', '')) for a in dollar_amounts if a]
+            # Find all currency amounts (handles $, US$, USD, etc.)
+            # Pattern matches: $123.45, US$123.45, US$ 123.45, USD 123.45, etc.
+            currency_pattern = r'(?:US\s*)?\$\s*([\d,]+\.?\d*)|USD\s*([\d,]+\.?\d*)'
+            raw_matches = re.findall(currency_pattern, line, re.IGNORECASE)
+            
+            # Flatten matches (regex returns tuples for alternation)
+            dollar_amounts = []
+            for match in raw_matches:
+                for val in match:
+                    if val:
+                        try:
+                            dollar_amounts.append(Decimal(val.replace(',', '')))
+                        except:
+                            continue
             
             if len(dollar_amounts) < 2:
                 return None
             
-            # Find purchase price ($100-$500 range for IBM)
+            # Find purchase price ($50-$1000 range to be more flexible)
             purchase_price = None
             for amount in dollar_amounts:
-                if Decimal("100") < amount < Decimal("500"):
+                if Decimal("50") < amount < Decimal("1000"):
                     purchase_price = amount
                     break
             
@@ -1022,8 +1087,8 @@ class EquatePlusReader:
             for num_str in all_decimals:
                 try:
                     val = Decimal(num_str)
-                    # Quantity is typically 0.1 to 20 range
-                    if Decimal("0.01") < val < Decimal("50") and val not in dollar_amounts:
+                    # Quantity is typically 0.01 to 100 range (more flexible)
+                    if Decimal("0.01") < val < Decimal("100") and val not in dollar_amounts:
                         quantity = val
                         break
                 except:
@@ -1246,51 +1311,91 @@ class EquatePlusReader:
             self.warnings.append(f"CSV download error: {str(e)[:50]}")
     
     async def _parse_downloaded_csv(self, csv_path: Path) -> None:
-        """Parse a downloaded CSV file and extract purchase data."""
+        """
+        Parse a downloaded CSV file and extract purchase data.
+        
+        Handles:
+        - UTF-8 with BOM (common from Excel exports)
+        - Multiple column name variations
+        - Various date formats
+        - Different currency formats
+        """
         import csv
         
-        try:
-            with open(csv_path, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                
-                self.warnings.append(f"CSV columns: {reader.fieldnames}")
-                
-                for row in reader:
-                    try:
-                        # Try to parse each row
-                        # Column names might vary - look for date, price, quantity
-                        date_col = None
-                        price_col = None
-                        qty_col = None
+        # Try multiple encodings (Excel exports often have BOM)
+        encodings_to_try = ['utf-8-sig', 'utf-8', 'latin-1', 'cp1252']
+        
+        for encoding in encodings_to_try:
+            try:
+                with open(csv_path, 'r', encoding=encoding) as f:
+                    reader = csv.DictReader(f)
+                    
+                    if not reader.fieldnames:
+                        continue
+                    
+                    self.warnings.append(f"CSV columns ({encoding}): {list(reader.fieldnames)[:8]}")
+                    
+                    # Identify columns with flexible matching
+                    date_col = None
+                    price_col = None
+                    qty_col = None
+                    
+                    for col in reader.fieldnames:
+                        col_lower = col.lower().strip()
+                        col_clean = col_lower.replace('_', ' ').replace('-', ' ')
                         
-                        for col in row.keys():
-                            col_lower = col.lower()
-                            if 'date' in col_lower or 'contribution' in col_lower:
+                        # Date column - be specific to avoid "Contribution amount"
+                        if date_col is None:
+                            if col_clean in ['contribution date', 'date', 'purchase date', 'allocation date', 'transaction date']:
                                 date_col = col
-                            elif 'price' in col_lower and 'purchase' in col_lower:
-                                price_col = col
-                            elif 'share' in col_lower or 'quantity' in col_lower:
-                                qty_col = col
+                            elif 'date' in col_clean and 'amount' not in col_clean and 'modified' not in col_clean:
+                                date_col = col
                         
-                        if date_col and price_col and qty_col:
-                            # Parse values
-                            date_str = row[date_col]
-                            price_str = row[price_col].replace('$', '').replace(',', '').strip()
-                            qty_str = row[qty_col].replace(',', '').strip()
+                        # Price column - be specific to avoid "Purchase price (unit)" or similar
+                        if price_col is None:
+                            if col_clean in ['purchase price', 'price', 'unit price', 'cost']:
+                                price_col = col
+                            elif 'purchase' in col_clean and 'price' in col_clean and 'unit' not in col_clean:
+                                price_col = col
+                        
+                        # Quantity column - be specific to get "Purchased shares"
+                        if qty_col is None:
+                            if col_clean in ['purchased shares', 'quantity', 'shares', 'units', 'share quantity']:
+                                qty_col = col
+                            elif ('share' in col_clean or 'quantity' in col_clean) and 'transact' not in col_clean:
+                                qty_col = col
+                    
+                    self.warnings.append(f"CSV column mapping: date={date_col}, price={price_col}, qty={qty_col}")
+                    
+                    if not (date_col and price_col and qty_col):
+                        self.warnings.append(f"Missing required columns in CSV")
+                        continue
+                    
+                    row_count = 0
+                    for row in reader:
+                        try:
+                            row_count += 1
                             
-                            if price_str and qty_str:
-                                acquisition_date = self._parse_hebrew_date(date_str)
-                                if not acquisition_date:
-                                    # Try other date formats
-                                    from datetime import datetime
-                                    for fmt in ['%Y-%m-%d', '%d/%m/%Y', '%m/%d/%Y']:
-                                        try:
-                                            acquisition_date = datetime.strptime(date_str, fmt).date()
-                                            break
-                                        except:
-                                            continue
-                                
-                                if acquisition_date:
+                            # Parse values with flexible currency handling
+                            date_str = row.get(date_col, '').strip()
+                            price_raw = row.get(price_col, '').strip()
+                            qty_raw = row.get(qty_col, '').strip()
+                            
+                            if not (date_str and price_raw and qty_raw):
+                                continue
+                            
+                            # Clean price - remove currency symbols and formatting
+                            price_str = self._clean_currency_value(price_raw)
+                            qty_str = qty_raw.replace(',', '').strip()
+                            
+                            if not (price_str and qty_str):
+                                continue
+                            
+                            # Parse date using flexible parser
+                            acquisition_date = self._parse_hebrew_date(date_str)
+                            
+                            if acquisition_date:
+                                try:
                                     purchase = ESPPPurchase(
                                         acquisition_date=acquisition_date,
                                         purchase_price=Decimal(price_str),
@@ -1308,14 +1413,59 @@ class EquatePlusReader:
                                     if not is_dup:
                                         self.purchases.append(purchase)
                                         self.warnings.append(f"✓ CSV: {acquisition_date}, qty={qty_str}")
+                                except (ValueError, InvalidOperation) as e:
+                                    self.warnings.append(f"CSV row {row_count} value error: {str(e)[:30]}")
+                            else:
+                                self.warnings.append(f"CSV row {row_count}: could not parse date '{date_str[:20]}'")
                                         
-                    except Exception as e:
-                        continue
-                        
-            self.warnings.append(f"CSV parsing complete. Total purchases: {len(self.purchases)}")
-            
-        except Exception as e:
-            self.warnings.append(f"CSV parse error: {str(e)[:50]}")
+                        except Exception as e:
+                            continue
+                            
+                    self.warnings.append(f"CSV parsing complete. Total purchases: {len(self.purchases)}")
+                    return  # Success - exit the encoding loop
+                    
+            except UnicodeDecodeError:
+                continue
+            except Exception as e:
+                self.warnings.append(f"CSV parse error ({encoding}): {str(e)[:50]}")
+                continue
+        
+        self.warnings.append("Failed to parse CSV with any encoding")
+    
+    def _clean_currency_value(self, value: str) -> str:
+        """
+        Clean a currency value string, removing symbols and formatting.
+        
+        Handles: $, US$, USD, €, EUR, £, GBP, ₪, ILS, etc.
+        """
+        import re
+        
+        if not value:
+            return ''
+        
+        # Remove common currency symbols and codes
+        cleaned = value.strip()
+        
+        # Remove currency codes and symbols
+        currency_patterns = [
+            r'US\s*\$',      # US$ or US $
+            r'USD\s*',       # USD
+            r'EUR\s*',       # EUR
+            r'GBP\s*',       # GBP
+            r'ILS\s*',       # ILS
+            r'₪',            # Israeli Shekel symbol
+            r'€',            # Euro symbol
+            r'£',            # Pound symbol
+            r'\$',           # Dollar symbol (last to not interfere with US$)
+        ]
+        
+        for pattern in currency_patterns:
+            cleaned = re.sub(pattern, '', cleaned, flags=re.IGNORECASE)
+        
+        # Remove thousands separators and normalize
+        cleaned = cleaned.replace(',', '').replace(' ', '').strip()
+        
+        return cleaned
     
     async def _click_plan_details(self) -> bool:
         """Click 'Plan details' button to navigate to Plan Details page."""
@@ -1522,18 +1672,18 @@ class EquatePlusReader:
                     return None
                 quantity = Decimal(qty_match.group(1))
                 
-                # Parse FMV (cells[3])
+                # Parse FMV (cells[3]) - handles $, US$, USD formats
                 fmv = None
                 if len(cells) > 3 and cells[3]:
-                    fmv_match = re.search(r'\$?\s*([\d.]+)', cells[3].replace(',', ''))
+                    fmv_match = re.search(r'(?:US\s*)?\$?\s*([\d.]+)', cells[3].replace(',', ''))
                     if fmv_match:
                         fmv = Decimal(fmv_match.group(1))
                         self.warnings.append(f"Found FMV: ${fmv}")
                 
-                # Parse purchase price (cells[4])
+                # Parse purchase price (cells[4]) - handles $, US$, USD formats
                 purchase_price = Decimal("0")
                 if len(cells) > 4 and cells[4]:
-                    price_match = re.search(r'\$?\s*([\d.]+)', cells[4].replace(',', ''))
+                    price_match = re.search(r'(?:US\s*)?\$?\s*([\d.]+)', cells[4].replace(',', ''))
                     if price_match:
                         purchase_price = Decimal(price_match.group(1))
                 
@@ -1964,27 +2114,83 @@ class EquatePlusReader:
             return None
     
     def _parse_hebrew_date(self, text: str) -> Optional[date]:
-        """Parse Hebrew date format like '31 2025 בדצמ'' to date object."""
-        import re
+        """
+        Parse date from multiple formats (Hebrew, English, ISO, etc.)
         
+        Supports:
+        - Hebrew: '31 2025 בדצמ'', '1 בינו׳ 2026'
+        - English: '1 Jan 2026', 'Jan 1, 2026', '1 January 2026', 'January 1, 2026'
+        - ISO: '2026-01-01'
+        - Slash formats: '01/01/2026', '1/1/2026'
+        
+        This method is locale-agnostic and tries multiple formats.
+        """
+        import re
+        from datetime import datetime as dt
+        
+        if not text or not text.strip():
+            return None
+        
+        text_clean = text.strip()
+        
+        # Hebrew month mappings (full and abbreviated)
         hebrew_months = {
-            'ינואר': 1, 'ינו': 1,
-            'פברואר': 2, 'פבר': 2,
-            'מרץ': 3, 'מרס': 3,
-            'אפריל': 4, 'אפר': 4,
-            'מאי': 5,
-            'יוני': 6, 'יונ': 6,
-            'יולי': 7, 'יול': 7,
-            'אוגוסט': 8, 'אוג': 8,
-            'ספטמבר': 9, 'ספט': 9,
-            'אוקטובר': 10, 'אוק': 10,
-            'נובמבר': 11, 'נוב': 11,
-            'דצמבר': 12, 'דצמ': 12,
+            'ינואר': 1, 'ינו': 1, 'בינו': 1,
+            'פברואר': 2, 'פבר': 2, 'בפבר': 2,
+            'מרץ': 3, 'מרס': 3, 'במרץ': 3, 'במרס': 3,
+            'אפריל': 4, 'אפר': 4, 'באפר': 4,
+            'מאי': 5, 'במאי': 5,
+            'יוני': 6, 'יונ': 6, 'ביונ': 6,
+            'יולי': 7, 'יול': 7, 'ביול': 7,
+            'אוגוסט': 8, 'אוג': 8, 'באוג': 8,
+            'ספטמבר': 9, 'ספט': 9, 'בספט': 9,
+            'אוקטובר': 10, 'אוק': 10, 'באוק': 10,
+            'נובמבר': 11, 'נוב': 11, 'בנוב': 11,
+            'דצמבר': 12, 'דצמ': 12, 'בדצמ': 12,
+        }
+        
+        # English month mappings (full and abbreviated, case-insensitive)
+        english_months = {
+            'jan': 1, 'january': 1,
+            'feb': 2, 'february': 2,
+            'mar': 3, 'march': 3,
+            'apr': 4, 'april': 4,
+            'may': 5,
+            'jun': 6, 'june': 6,
+            'jul': 7, 'july': 7,
+            'aug': 8, 'august': 8,
+            'sep': 9, 'sept': 9, 'september': 9,
+            'oct': 10, 'october': 10,
+            'nov': 11, 'november': 11,
+            'dec': 12, 'december': 12,
         }
         
         try:
-            # Find year
-            year_match = re.search(r'\b(202[4-6])\b', text)
+            # Strategy 1: Try standard date formats first (most reliable)
+            standard_formats = [
+                '%d %b %Y',      # 1 Jan 2026
+                '%d %B %Y',      # 1 January 2026
+                '%b %d, %Y',     # Jan 1, 2026
+                '%B %d, %Y',     # January 1, 2026
+                '%b %d %Y',      # Jan 1 2026
+                '%B %d %Y',      # January 1 2026
+                '%Y-%m-%d',      # 2026-01-01 (ISO)
+                '%d/%m/%Y',      # 01/01/2026 (European)
+                '%m/%d/%Y',      # 01/01/2026 (US)
+                '%d-%m-%Y',      # 01-01-2026
+                '%m-%d-%Y',      # 01-01-2026
+                '%d.%m.%Y',      # 01.01.2026 (German/European)
+            ]
+            
+            for fmt in standard_formats:
+                try:
+                    return dt.strptime(text_clean, fmt).date()
+                except ValueError:
+                    continue
+            
+            # Strategy 2: Extract components manually (for Hebrew and mixed formats)
+            # Find year (2020-2030 range to be future-proof)
+            year_match = re.search(r'\b(20[2-3][0-9])\b', text)
             if not year_match:
                 return None
             year = int(year_match.group(1))
@@ -1995,17 +2201,56 @@ class EquatePlusReader:
                 return None
             day = int(day_match.group(1))
             
-            # Find month
+            # Find month - try Hebrew first
             month = None
             for heb, num in hebrew_months.items():
                 if heb in text:
                     month = num
                     break
             
+            # If no Hebrew month found, try English
+            if not month:
+                text_lower = text.lower()
+                for eng, num in english_months.items():
+                    if eng in text_lower:
+                        month = num
+                        break
+            
+            if not month:
+                # Last resort: try to find numeric month in common patterns
+                # Like "01/15/2026" or "2026-01-15"
+                numeric_patterns = [
+                    r'(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})',  # d/m/y or m/d/y
+                    r'(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})',  # y/m/d
+                ]
+                for pattern in numeric_patterns:
+                    match = re.search(pattern, text)
+                    if match:
+                        groups = match.groups()
+                        if len(groups[0]) == 4:  # Year first (ISO-like)
+                            month = int(groups[1])
+                            day = int(groups[2])
+                        else:
+                            # Assume day/month/year (European) or month/day/year (US)
+                            # Try to be smart: if first number > 12, it's the day
+                            first, second = int(groups[0]), int(groups[1])
+                            if first > 12:
+                                day, month = first, second
+                            elif second > 12:
+                                month, day = first, second
+                            else:
+                                # Ambiguous - default to day/month (more common internationally)
+                                day, month = first, second
+                        break
+            
             if not month:
                 return None
             
-            return date(year, month, day)
+            # Validate and return
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                return date(year, month, day)
+            
+            return None
             
         except Exception:
             return None
@@ -2114,11 +2359,12 @@ class EquatePlusReader:
                     acquisition_date = match.group(1)
                     break
             
-            # Look for purchase price
+            # Look for purchase price - handles $, US$, USD formats
             price_patterns = [
-                r'Purchase Price[:\s]+\$?([\d,]+\.?\d*)',
-                r'Price[:\s]+\$?([\d,]+\.?\d*)',
-                r'Cost[:\s]+\$?([\d,]+\.?\d*)',
+                r'Purchase Price[:\s]+(?:US\s*)?\$?([\d,]+\.?\d*)',
+                r'Price[:\s]+(?:US\s*)?\$?([\d,]+\.?\d*)',
+                r'Cost[:\s]+(?:US\s*)?\$?([\d,]+\.?\d*)',
+                r'(?:US\s*)?\$\s*([\d,]+\.?\d*)',  # Generic currency pattern
             ]
             
             purchase_price = None
@@ -2417,9 +2663,13 @@ class EquatePlusReader:
         return any(re.search(p, text) for p in date_patterns)
     
     def _looks_like_price(self, text: str) -> bool:
-        """Check if text looks like a price."""
+        """Check if text looks like a price (handles $, US$, USD, €, £, etc.)."""
         import re
-        return bool(re.search(r'\$?\d+\.?\d*', text.replace(',', '')))
+        # Match various currency formats
+        currency_pattern = r'(?:US\s*)?\$|USD|EUR|€|GBP|£|ILS|₪'
+        has_currency = bool(re.search(currency_pattern, text, re.IGNORECASE))
+        has_number = bool(re.search(r'\d+\.?\d*', text.replace(',', '')))
+        return has_currency and has_number
     
     def _looks_like_quantity(self, text: str) -> bool:
         """Check if text looks like a share quantity."""
