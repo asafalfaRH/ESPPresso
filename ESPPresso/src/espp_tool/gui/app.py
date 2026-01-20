@@ -68,6 +68,9 @@ class ESPPApp:
         self.ibm_price_status: str = "Not loaded"
         self.ibm_price_manual: Optional[float] = None  # Manual override
         
+        # Sell screen instance
+        self.sell_screen = None
+        
         # Load completed dates from file
         self._load_calc2_data()
     
@@ -119,6 +122,10 @@ class ESPPApp:
                     else:
                         self._log(f"Could not fetch IBM price: {status}", "warning")
                 
+                # Update sell screen if it exists
+                if self.sell_screen and price:
+                    self.sell_screen.update_ibm_price(price)
+                
                 # Refresh sync screen if visible
                 if self.current_screen_index == 0 and self.page and self.content_area:
                     self.content_area.content = self._build_sync_screen()
@@ -142,6 +149,9 @@ class ESPPApp:
                 self.ibm_price = val
                 self.ibm_price_status = "Manual"
                 self._log(f"IBM price set manually: ${val:.2f}", "info")
+                # Update sell screen if it exists
+                if self.sell_screen:
+                    self.sell_screen.update_ibm_price(val)
                 self.content_area.content = self._build_sync_screen()
                 self.page.update()
         except ValueError:
@@ -166,6 +176,9 @@ class ESPPApp:
                     self.ibm_price = val
                     self.ibm_price_status = "Manual"
                     self._log(f"IBM price set manually: ${val:.2f}", "info")
+                    # Update sell screen if it exists
+                    if self.sell_screen:
+                        self.sell_screen.update_ibm_price(val)
                     self.page.close(dialog)
                     self.content_area.content = self._build_sync_screen()
                     self.page.update()
@@ -333,7 +346,8 @@ class ESPPApp:
         items = [
             (0, "📊", "Sync", "Extract from EquatePlus"),
             (1, "🧮", "Calculator", "IBKR Cost Basis"),
-            (2, "⚙️", "Settings", "Configuration"),
+            (2, "💵", "Sell", "Sale Calculator"),
+            (3, "⚙️", "Settings", "Configuration"),
         ]
         
         return [self._nav_item(i, icon, title, sub) for i, icon, title, sub in items]
@@ -383,6 +397,7 @@ class ESPPApp:
         screens = [
             self._build_sync_screen,
             self._build_calculator2_screen,  # Now the main Calculator
+            self._build_sell_screen,  # Sale Calculator
             self._build_settings_screen,
         ]
         self.content_area.content = ft.Column(
@@ -391,7 +406,7 @@ class ESPPApp:
             expand=True,
         )
         
-        screen_names = ["Sync", "Calculator", "Settings"]
+        screen_names = ["Sync", "Calculator", "Sell", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
         
         self.page.update()
@@ -1735,6 +1750,23 @@ class ESPPApp:
         self.page.update()
     
     # =========================================================================
+    # SELL SCREEN (Sale Calculator)
+    # =========================================================================
+    
+    def _build_sell_screen(self):
+        """Build the sell/sale calculator screen"""
+        from .screens.sell_screen import SellScreen
+        
+        # Always create a fresh instance to ensure sync data is loaded
+        self.sell_screen = SellScreen(flet_page=self.page, log_callback=self._log)
+        
+        # Update IBM price if available
+        if self.ibm_price:
+            self.sell_screen.update_ibm_price(self.ibm_price)
+        
+        return self.sell_screen
+    
+    # =========================================================================
     # SETTINGS SCREEN
     # =========================================================================
     
@@ -1935,15 +1967,36 @@ class ESPPApp:
 
 def run_gui(web: bool = False):
     """Run the GUI application"""
+    import random
+    
     app = ESPPApp()
     
     if web:
-        ft.app(target=app.main, view=ft.AppView.WEB_BROWSER)
+        port = random.randint(40000, 50000)
+        print(f"Launching ESPP Tool GUI in browser...")
+        print(f"Open in browser: http://127.0.0.1:{port}")
+        
+        # Try to open browser (non-blocking)
+        try:
+            import webbrowser
+            webbrowser.open(f"http://127.0.0.1:{port}")
+        except Exception:
+            pass
+        
+        # Use uvicorn to keep server running (ft.app exits on WSL when browser can't open)
+        try:
+            import uvicorn
+            asgi_app = ft.app(target=app.main, export_asgi_app=True)
+            uvicorn.run(asgi_app, host="127.0.0.1", port=port, log_level="warning")
+        except ImportError:
+            # uvicorn not available, fall back to default
+            ft.app(target=app.main, port=port, view=ft.AppView.WEB_BROWSER)
     else:
         try:
             ft.app(target=app.main)
         except Exception:
-            ft.app(target=app.main, view=ft.AppView.WEB_BROWSER)
+            # Fall back to web mode if desktop fails
+            run_gui(web=True)
 
 
 if __name__ == "__main__":

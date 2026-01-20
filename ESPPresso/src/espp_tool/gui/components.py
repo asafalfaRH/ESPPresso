@@ -37,6 +37,7 @@ class NavRail(ft.Container):
         nav_items = [
             ("📊", "Sync", "Extract from EquatePlus"),
             ("💰", "Calculator", "IBKR Cost Basis"),
+            ("💵", "Sell", "Sale Calculator"),
             ("⚙️", "Settings", "Configuration"),
         ]
         
