@@ -90,8 +90,9 @@ class LotCheckbox(ft.Container):
         self.cost_basis = float(lot_data.get('fmv', lot_data.get('cost_basis', lot_data.get('market_price', 0))))
         self.price_paid = float(lot_data.get('purchase_price', lot_data.get('price_paid', self.cost_basis * 0.85)))
         
-        # Calculate unrealized gain
-        self.unrealized_gain = (current_price - self.cost_basis) * self.shares if current_price > 0 else 0
+        # Calculate gain per share and total unrealized gain
+        self.gain_per_share = (current_price - self.cost_basis) if current_price > 0 else 0
+        self.unrealized_gain = self.gain_per_share * self.shares
         
         self.checkbox = ft.Checkbox(
             value=False,
@@ -101,15 +102,16 @@ class LotCheckbox(ft.Container):
         
         self.shares_to_sell = ft.TextField(
             value="0",
-            width=70,
-            height=35,
+            width=60,
+            height=30,
             text_align=ft.TextAlign.CENTER,
             bgcolor=Colors.BG_ELEVATED,
             border_color=Colors.BORDER,
             focused_border_color=Colors.RED,
-            text_style=ft.TextStyle(color=Colors.TEXT_PRIMARY, size=13),
+            text_style=ft.TextStyle(color=Colors.TEXT_PRIMARY, size=11),
             border_radius=6,
-            on_change=self._on_shares_change,
+            on_blur=self._on_shares_change,  # Use on_blur instead of on_change for performance
+            on_submit=self._on_shares_change,  # Also trigger on Enter key
             disabled=True,
         )
         
@@ -123,64 +125,76 @@ class LotCheckbox(ft.Container):
         )
     
     def _build_content(self):
-        gain_color = Colors.SUCCESS if self.unrealized_gain >= 0 else Colors.ERROR
-        gain_sign = "+" if self.unrealized_gain >= 0 else ""
+        # Calculate per-share gain (for display consistency with PAID and BASIS)
+        if self.current_price > 0:
+            self.gain_per_share = self.current_price - self.cost_basis
+            self.unrealized_gain = self.gain_per_share * self.shares  # Total gain (used in calculations)
+        else:
+            self.gain_per_share = 0
+            self.unrealized_gain = 0
         
+        gain_color = Colors.SUCCESS if self.gain_per_share >= 0 else Colors.ERROR
+        gain_sign = "+" if self.gain_per_share >= 0 else ""
+        
+        # Responsive row with flexible widths
         return ft.Row([
             self.checkbox,
-            ft.Container(width=8),
-            # Date
+            ft.Container(width=4),
+            # Date - hide on very small screens by using smaller width
             ft.Container(
                 content=ft.Text(
                     self.acq_date,
-                    size=13,
+                    size=11,
                     color=Colors.TEXT_PRIMARY,
                     weight=ft.FontWeight.W_500,
                 ),
-                width=100,
+                width=85,
             ),
             # Shares
             ft.Container(
                 content=ft.Text(
-                    f"{self.shares:.4f}",
-                    size=13,
+                    f"{self.shares:.2f}",
+                    size=11,
                     color=Colors.TEXT_PRIMARY,
                 ),
-                width=80,
+                width=60,
             ),
-            # Price paid
+            # Price paid (per share)
             ft.Container(
                 content=ft.Column([
-                    ft.Text(f"${self.price_paid:.2f}", size=12, color=Colors.TEXT_SECONDARY),
-                    ft.Text("paid", size=9, color=Colors.TEXT_TERTIARY),
+                    ft.Text(f"${self.price_paid:.2f}", size=11, color=Colors.TEXT_SECONDARY),
+                    ft.Text("paid", size=8, color=Colors.TEXT_TERTIARY),
                 ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                width=70,
+                width=55,
             ),
-            # Cost basis (FMV)
+            # Cost basis FMV (per share)
             ft.Container(
                 content=ft.Column([
-                    ft.Text(f"${self.cost_basis:.2f}", size=13, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
-                    ft.Text("basis", size=9, color=Colors.TEXT_TERTIARY),
+                    ft.Text(f"${self.cost_basis:.2f}", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
+                    ft.Text("FMV", size=8, color=Colors.TEXT_TERTIARY),
                 ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                width=70,
+                width=55,
             ),
-            # Unrealized gain
+            # Gain per share
             ft.Container(
-                content=ft.Text(
-                    f"{gain_sign}${abs(self.unrealized_gain):.2f}",
-                    size=13,
-                    color=gain_color,
-                    weight=ft.FontWeight.W_500,
-                ),
-                width=80,
+                content=ft.Column([
+                    ft.Text(
+                        f"{gain_sign}${abs(self.gain_per_share):.2f}",
+                        size=11,
+                        color=gain_color,
+                        weight=ft.FontWeight.W_500,
+                    ),
+                    ft.Text("gain", size=8, color=Colors.TEXT_TERTIARY),
+                ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                width=55,
             ),
             ft.Container(expand=True),
-            # Shares to sell
+            # Shares to sell - make input smaller
             ft.Column([
-                ft.Text("Sell:", size=10, color=Colors.TEXT_TERTIARY),
+                ft.Text("Sell:", size=9, color=Colors.TEXT_TERTIARY),
                 self.shares_to_sell,
-            ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-        ])
+            ], spacing=1, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+        ], spacing=4)
     
     def _on_checkbox_change(self, e):
         if self.checkbox.value:
@@ -233,10 +247,13 @@ class SellScreen(ft.Container):
         self._load_settings()
         self._load_sync_data()
         
+        # Build content
+        content = self._build_content()
+        
         super().__init__(
-            content=self._build_content(),
-            expand=True,
-            padding=Spacing.XL,
+            content=content,
+            padding=Spacing.LG,
+            bgcolor=Colors.BG_DARK,
         )
         
         # Fetch exchange rate in background
@@ -287,15 +304,14 @@ class SellScreen(ft.Container):
             else:
                 self.exchange_rate_status = status
             
-            # Update UI (safely)
+            # Update UI (safely) - batch updates
             try:
                 if hasattr(self, 'exchange_rate_display') and self.exchange_rate_display:
                     self.exchange_rate_display.value = f"$1 = ₪{self.exchange_rate:.2f}"
-                    self.exchange_rate_display.update()
                 if hasattr(self, 'exchange_rate_status_text') and self.exchange_rate_status_text:
                     self.exchange_rate_status_text.value = f"🏦 {self.exchange_rate_status}"
-                    self.exchange_rate_status_text.update()
                 
+                # Recalculate will do the page update
                 self._recalculate()
             except Exception:
                 pass  # Control not yet added to page
@@ -308,48 +324,77 @@ class SellScreen(ft.Container):
             self.log_callback(message, level)
     
     def _build_content(self):
-        return ft.Column([
-            self._build_header(),
-            ft.Container(height=Spacing.LG),
-            ft.Row([
-                # Left column: Tax settings + Lots
-                ft.Column([
+        """Build responsive content that adapts to screen size"""
+        
+        # Use ResponsiveRow for adaptive layout
+        # On small screens: stack vertically (col=12)
+        # On medium screens: side by side (col=8 + col=4)
+        # On large screens: side by side with more space (col=8 + col=4)
+        
+        main_content = ft.ResponsiveRow([
+            # Left column: Tax settings + Lots
+            ft.Container(
+                content=ft.Column([
                     self._build_tax_settings_card(),
                     ft.Container(height=Spacing.MD),
                     self._build_lots_card(),
-                ], expand=2),
-                ft.Container(width=Spacing.LG),
-                # Right column: Calculator
-                ft.Column([
+                ], spacing=0),
+                col={"xs": 12, "sm": 12, "md": 7, "lg": 8, "xl": 8},
+            ),
+            # Right column: Calculator
+            ft.Container(
+                content=ft.Column([
                     self._build_calculator_card(),
-                ], expand=1),
-            ], expand=True, vertical_alignment=ft.CrossAxisAlignment.START),
-        ], expand=True)
+                ], spacing=0),
+                col={"xs": 12, "sm": 12, "md": 5, "lg": 4, "xl": 4},
+                padding=ft.padding.only(top=Spacing.MD) if self._is_small_screen() else None,
+            ),
+        ], spacing=Spacing.LG, vertical_alignment=ft.CrossAxisAlignment.START)
+        
+        # Return content WITHOUT scroll - parent Container handles layout
+        # The page-level scroll in app.py will handle scrolling
+        return ft.Column([
+            self._build_header(),
+            ft.Container(height=Spacing.MD),
+            main_content,
+        ], spacing=0)
+    
+    def _is_small_screen(self) -> bool:
+        """Check if running on a small screen"""
+        try:
+            if self.flet_page and self.flet_page.width:
+                return self.flet_page.width < 900
+        except:
+            pass
+        return False
     
     def _build_header(self):
-        return ft.Row([
-            ft.Column([
-                ft.Text(
-                    "💵 Sell Calculator",
-                    size=24,
-                    weight=ft.FontWeight.BOLD,
-                    color=Colors.TEXT_PRIMARY,
-                ),
-                ft.Text(
-                    "Calculate net proceeds with Israeli tax (Section 3(i))",
-                    size=13,
-                    color=Colors.TEXT_SECONDARY,
-                ),
-            ], spacing=4),
-            ft.Container(expand=True),
-            # Exchange rate display
+        # Use ResponsiveRow for header that wraps on small screens
+        return ft.ResponsiveRow([
+            ft.Container(
+                content=ft.Column([
+                    ft.Text(
+                        "💵 Sell Calculator",
+                        size=24,
+                        weight=ft.FontWeight.BOLD,
+                        color=Colors.TEXT_PRIMARY,
+                    ),
+                    ft.Text(
+                        "Calculate net proceeds with Israeli tax (Section 3(i))",
+                        size=13,
+                        color=Colors.TEXT_SECONDARY,
+                    ),
+                ], spacing=4),
+                col={"xs": 12, "sm": 8, "md": 8},
+            ),
             ft.Container(
                 content=ft.Column([
                     self._create_exchange_rate_display(),
                     self._create_exchange_rate_status(),
                 ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.END),
+                col={"xs": 12, "sm": 4, "md": 4},
             ),
-        ])
+        ], vertical_alignment=ft.CrossAxisAlignment.CENTER)
     
     def _create_exchange_rate_display(self):
         self.exchange_rate_display = ft.Text(
@@ -420,9 +465,12 @@ class SellScreen(ft.Container):
             
             return container
         
+        # Use wrap=True so buttons wrap on smaller screens
         self.tax_buttons_row = ft.Row(
             [create_tax_button(b) for b in TAX_BRACKETS],
             spacing=12,
+            wrap=True,  # Allows buttons to wrap to next line on small screens
+            run_spacing=12,  # Spacing between wrapped rows
         )
         
         return Card(
@@ -469,50 +517,51 @@ class SellScreen(ft.Container):
                 container = btn_refs['container']
                 label = btn_refs['label']
                 
-                # Update styles
+                # Update styles (no individual update calls)
                 container.bgcolor = Colors.BG_ELEVATED if is_selected else Colors.BG_DARK
                 container.border = ft.border.all(2, Colors.RED if is_selected else Colors.BORDER)
                 label.color = Colors.RED if is_selected else Colors.TEXT_SECONDARY
-                
-                # Update each control
-                container.update()
+            
+            # Single page update
+            if self.flet_page:
+                self.flet_page.update()
         except Exception:
             pass  # Controls might not be ready
     
     def _build_lots_card(self):
         """Build the lots selection card"""
         
-        # Header row
+        # Header row - responsive with smaller widths
         header = ft.Container(
             content=ft.Row([
-                ft.Container(width=40),  # Checkbox space
+                ft.Container(width=34),  # Checkbox space
                 ft.Container(
-                    content=ft.Text("DATE", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
-                    width=100,
+                    content=ft.Text("DATE", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    width=85,
                 ),
                 ft.Container(
-                    content=ft.Text("SHARES", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
-                    width=80,
+                    content=ft.Text("SHARES", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    width=60,
                 ),
                 ft.Container(
-                    content=ft.Text("PAID", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
-                    width=70,
+                    content=ft.Text("PAID", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    width=55,
                 ),
                 ft.Container(
-                    content=ft.Text("BASIS", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
-                    width=70,
+                    content=ft.Text("FMV", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    width=55,
                 ),
                 ft.Container(
-                    content=ft.Text("GAIN", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
-                    width=80,
+                    content=ft.Text("GAIN", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    width=55,
                 ),
                 ft.Container(expand=True),
                 ft.Container(
-                    content=ft.Text("SELL QTY", size=10, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
+                    content=ft.Text("SELL", size=9, color=Colors.TEXT_TERTIARY, weight=ft.FontWeight.W_600),
                     width=70,
                 ),
-            ]),
-            padding=ft.padding.symmetric(horizontal=12, vertical=8),
+            ], spacing=4),
+            padding=ft.padding.symmetric(horizontal=12, vertical=6),
             bgcolor=Colors.BG_ELEVATED,
             border_radius=ft.border_radius.only(top_left=8, top_right=8),
         )
@@ -546,67 +595,72 @@ class SellScreen(ft.Container):
                 )
             )
         
-        # Use ListView for scrollable lots
-        self.lots_list = ft.ListView(
-            controls=lot_controls,
-            spacing=4,
-            auto_scroll=False,
-            expand=True,
-        )
+        # Store lot controls
+        self.lot_controls = lot_controls
         
-        # Summary row
-        self.summary_row = ft.Row([
+        # Summary row - use ResponsiveRow instead of Row with wrap
+        self.summary_row = ft.ResponsiveRow([
             ft.Container(
                 content=ft.Column([
-                    ft.Text("0", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                    ft.Text("SELECTED", size=9, color=Colors.TEXT_TERTIARY),
+                    ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                    ft.Text("SELECTED", size=8, color=Colors.TEXT_TERTIARY),
                 ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                 bgcolor=Colors.BG_DARK,
-                padding=12,
+                padding=8,
                 border_radius=8,
-                expand=True,
+                col=4,  # 1/3 of row
             ),
             ft.Container(
                 content=ft.Column([
-                    ft.Text("0", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                    ft.Text("SHARES", size=9, color=Colors.TEXT_TERTIARY),
+                    ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                    ft.Text("SHARES", size=8, color=Colors.TEXT_TERTIARY),
                 ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                 bgcolor=Colors.BG_DARK,
-                padding=12,
+                padding=8,
                 border_radius=8,
-                expand=True,
+                col=4,  # 1/3 of row
             ),
             ft.Container(
                 content=ft.Column([
-                    ft.Text("$0.00", size=18, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
-                    ft.Text("VALUE", size=9, color=Colors.TEXT_TERTIARY),
+                    ft.Text("$0.00", size=16, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                    ft.Text("VALUE", size=8, color=Colors.TEXT_TERTIARY),
                 ], spacing=0, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                 bgcolor=Colors.BG_DARK,
-                padding=12,
+                padding=8,
                 border_radius=8,
-                expand=True,
+                col=4,  # 1/3 of row
             ),
-        ], spacing=12)
+        ], spacing=8, run_spacing=8)
         
         # Count of lots for display
         lot_count = len(self.lots) if self.lots else 0
         
+        # Lots column with scrolling - fixed height to show ~8 lots
+        lots_column = ft.Column(
+            controls=self.lot_controls,
+            spacing=4,
+            scroll=ft.ScrollMode.AUTO,  # Enable scrolling
+            height=320,  # Fixed height (~8 lots visible)
+        )
+        
+        # Wrapper with background color
+        lots_wrapper = ft.Container(
+            content=lots_column,
+            bgcolor=Colors.BG_DARK,
+            border_radius=ft.border_radius.only(bottom_left=8, bottom_right=8),
+            padding=8,
+        )
+        
+        # Card with everything inside
         return Card(
             title=f"📋 Your Holdings ({lot_count} lots)",
-            subtitle="Select lots to sell - scroll to see all",
+            subtitle="Select lots to sell",
             content=ft.Column([
                 header,
-                ft.Container(
-                    content=self.lots_list,
-                    height=350,  # Taller to show more lots
-                    bgcolor=Colors.BG_DARK,
-                    border_radius=ft.border_radius.only(bottom_left=8, bottom_right=8),
-                    padding=8,
-                ),
-                ft.Container(height=Spacing.MD),
+                lots_wrapper,
+                ft.Container(height=8),
                 self.summary_row,
-            ]),
-            expand=True,
+            ], spacing=0),
         )
     
     def _build_calculator_card(self):
@@ -620,19 +674,20 @@ class SellScreen(ft.Container):
             color=Colors.RED,
         )
         
-        # Create result rows
+        # Create result rows - Sale calculation
         self.result_gross = self._create_result_row("Gross Proceeds", "$0.00")
-        self.result_cost_basis = self._create_result_row("Cost Basis", "$0.00")
-        self.result_capital_gain = self._create_result_row("Capital Gain", "$0.00", Colors.SUCCESS)
+        self.result_purchase_cost = self._create_result_row("Your Purchase Cost", "$0.00", Colors.TEXT_SECONDARY)
+        self.result_fmv_basis = self._create_result_row("FMV at Purchase", "$0.00", Colors.TEXT_TERTIARY)
+        self.result_capital_gain = self._create_result_row("Capital Gain (above FMV)", "$0.00", Colors.SUCCESS)
         self.result_capital_tax = self._create_result_row("Capital Gains Tax (25%)", "-$0.00", Colors.ERROR)
         self.result_net_usd = self._create_result_row("💵 Net Proceeds", "$0.00", Colors.RED, bold=True, large=True)
         self.result_net_ils = self._create_result_row("🇮🇱 Net in ILS", "₪0.00", Colors.INFO, bold=True, large=True)
         
-        # Tax summary
+        # Investment profit summary
         self.summary_discount = self._create_summary_item("$0.00", "Discount Received", "(15% benefit)")
-        self.summary_tax_paid = self._create_summary_item("$0.00", "Tax Already Paid", f"({int(self.selected_tax_rate*100)}% מס שולי)", Colors.ERROR)
-        self.summary_tax_sale = self._create_summary_item("$0.00", "Tax on Sale", "(25% cap gains)", Colors.ERROR)
-        self.summary_net_benefit = self._create_summary_item("$0.00", "Net Benefit", "(Your savings)", Colors.SUCCESS)
+        self.summary_tax_paid = self._create_summary_item("$0.00", "Tax on Discount", f"({int(self.selected_tax_rate*100)}% מס שולי)", Colors.ERROR)
+        self.summary_tax_sale = self._create_summary_item("$0.00", "Tax on Sale", "(25% fixed)", Colors.ERROR)
+        self.summary_total_profit = self._create_summary_item("$0.00", "Total Profit", "(After all taxes)", Colors.SUCCESS)
         
         return Card(
             title="💰 Sale Calculator",
@@ -654,7 +709,8 @@ class SellScreen(ft.Container):
                 ft.Container(
                     content=ft.Column([
                         self.result_gross,
-                        self.result_cost_basis,
+                        self.result_purchase_cost,
+                        self.result_fmv_basis,
                         self.result_capital_gain,
                         self.result_capital_tax,
                         ft.Divider(height=1, color=Colors.RED),
@@ -678,50 +734,50 @@ class SellScreen(ft.Container):
                 
                 ft.Container(height=Spacing.LG),
                 
-                # Tax summary
-                ft.Text("📊 Tax Summary", size=14, weight=ft.FontWeight.W_600, color=Colors.TEXT_PRIMARY),
+                # Investment Profit Summary
+                ft.Text("📊 Investment Profit", size=13, weight=ft.FontWeight.W_600, color=Colors.TEXT_PRIMARY),
                 ft.Container(height=Spacing.SM),
-                ft.Row([
-                    self.summary_discount,
-                    self.summary_tax_paid,
-                ], spacing=8),
-                ft.Container(height=8),
-                ft.Row([
-                    self.summary_tax_sale,
-                    self.summary_net_benefit,
-                ], spacing=8),
+                ft.ResponsiveRow([
+                    ft.Container(content=self.summary_discount, col={"xs": 6, "sm": 6, "md": 6}),
+                    ft.Container(content=self.summary_tax_paid, col={"xs": 6, "sm": 6, "md": 6}),
+                ], spacing=6, run_spacing=6),
+                ft.Container(height=6),
+                ft.ResponsiveRow([
+                    ft.Container(content=self.summary_tax_sale, col={"xs": 6, "sm": 6, "md": 6}),
+                    ft.Container(content=self.summary_total_profit, col={"xs": 6, "sm": 6, "md": 6}),
+                ], spacing=6, run_spacing=6),
             ]),
         )
     
     def _create_result_row(self, label: str, value: str, color: str = Colors.TEXT_PRIMARY, bold: bool = False, large: bool = False):
-        """Create a result row"""
+        """Create a result row - responsive sizing"""
         return ft.Container(
             content=ft.Row([
-                ft.Text(label, size=13 if not large else 15, color=Colors.TEXT_SECONDARY if not large else color),
+                ft.Text(label, size=11 if not large else 13, color=Colors.TEXT_SECONDARY if not large else color),
                 ft.Container(expand=True),
                 ft.Text(
                     value,
-                    size=14 if not large else 20,
+                    size=12 if not large else 18,
                     weight=ft.FontWeight.BOLD if bold else ft.FontWeight.W_500,
                     color=color,
                 ),
             ]),
-            padding=ft.padding.symmetric(vertical=8),
+            padding=ft.padding.symmetric(vertical=6),
             border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)) if not large else None,
         )
     
     def _create_summary_item(self, value: str, label: str, sublabel: str, color: str = Colors.TEXT_PRIMARY):
-        """Create a summary item"""
+        """Create a summary item - responsive sizing"""
         return ft.Container(
             content=ft.Column([
-                ft.Text(value, size=16, weight=ft.FontWeight.BOLD, color=color),
-                ft.Text(label, size=10, color=Colors.TEXT_TERTIARY),
-                ft.Text(sublabel, size=9, color=Colors.TEXT_TERTIARY),
-            ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                ft.Text(value, size=14, weight=ft.FontWeight.BOLD, color=color),
+                ft.Text(label, size=9, color=Colors.TEXT_TERTIARY),
+                ft.Text(sublabel, size=8, color=Colors.TEXT_TERTIARY),
+            ], spacing=1, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
             bgcolor=Colors.BG_DARK,
-            padding=12,
+            padding=10,
             border_radius=8,
-            expand=True,
+            expand=True,  # Expand within ResponsiveRow container
         )
     
     def update_ibm_price(self, price: float):
@@ -732,110 +788,118 @@ class SellScreen(ft.Container):
             # Update price display
             if hasattr(self, 'ibm_price_text') and self.ibm_price_text:
                 self.ibm_price_text.value = f"${price:.2f}" if price > 0 else "—"
-                self.ibm_price_text.update()
             
-            # Update lot unrealized gains
+            # Update lot unrealized gains (batch - no individual updates)
             for lot in self.lots:
                 lot.current_price = price
-                lot.unrealized_gain = (price - lot.cost_basis) * lot.shares if price > 0 else 0
+                # unrealized_gain will be recalculated in _build_content
                 lot.content = lot._build_content()
-                lot.update()
             
-            self._recalculate()
+            # Single page update after all changes
+            self._recalculate()  # This calls page.update()
         except Exception:
             pass  # Control not yet added to page
     
     def _recalculate(self):
-        """Recalculate sale proceeds"""
+        """Recalculate sale proceeds - optimized for performance"""
         if not hasattr(self, 'result_gross'):
             return
         
         try:
-            # Calculate totals
-            total_shares = 0
-            total_cost_basis = Decimal("0")
-            total_discount = Decimal("0")
+            # Calculate totals using simple floats for speed
+            total_shares = 0.0
+            total_cost_basis = 0.0
+            total_price_paid = 0.0
             selected_lots = 0
             
             for lot in self.lots:
-                qty = Decimal(str(lot.get_sell_quantity()))
+                qty = lot.get_sell_quantity()
                 if qty > 0:
                     selected_lots += 1
-                    total_shares += float(qty)
-                    cost_basis = Decimal(str(lot.cost_basis))
-                    price_paid = Decimal(str(lot.price_paid))
-                    
-                    total_cost_basis += cost_basis * qty
-                    total_discount += (cost_basis - price_paid) * qty
+                    total_shares += qty
+                    total_cost_basis += lot.cost_basis * qty
+                    total_price_paid += lot.price_paid * qty
+            
+            # The discount is the difference between FMV (cost_basis) and what you paid
+            total_discount = total_cost_basis - total_price_paid
             
             # Calculate proceeds
-            ibm_price = Decimal(str(self.ibm_price)) if self.ibm_price > 0 else Decimal("0")
-            gross_proceeds = ibm_price * Decimal(str(total_shares))
-            capital_gain = gross_proceeds - total_cost_basis
-            capital_gain = max(capital_gain, Decimal("0"))  # Can't have negative cap gains for this calc
+            ibm_price = self.ibm_price if self.ibm_price > 0 else 0.0
+            gross_proceeds = ibm_price * total_shares
             
-            capital_tax = capital_gain * Decimal(str(CAPITAL_GAINS_TAX))
+            # Capital gain is the appreciation above FMV (cost basis)
+            # This is taxed at 25% (fixed rate in Israel)
+            capital_gain = gross_proceeds - total_cost_basis
+            capital_gain = max(capital_gain, 0.0)  # Can't have negative cap gains
+            
+            # Capital gains tax (25% - FIXED by Israeli law, regardless of marginal rate)
+            capital_tax = capital_gain * CAPITAL_GAINS_TAX
+            
+            # Net proceeds = gross - capital gains tax (what you receive at sale)
             net_proceeds_usd = gross_proceeds - capital_tax
             
-            # Tax already paid on discount
-            tax_on_discount = total_discount * Decimal(str(self.selected_tax_rate))
+            # Tax on discount (at your marginal rate - already deducted from salary)
+            tax_on_discount = total_discount * self.selected_tax_rate
             
-            # Net benefit (what you actually gained from ESPP)
-            net_benefit = total_discount - tax_on_discount - capital_tax
+            # TOTAL PROFIT from your investment:
+            # = Net Proceeds - What You Paid - Tax on Discount (from salary)
+            # This is your real profit after ALL taxes
+            total_profit = net_proceeds_usd - total_price_paid - tax_on_discount
             
             # ILS conversion
-            exchange_rate = Decimal(str(self.exchange_rate))
-            net_proceeds_ils = net_proceeds_usd * exchange_rate
+            net_proceeds_ils = net_proceeds_usd * self.exchange_rate
+            total_profit_ils = total_profit * self.exchange_rate
             
-            # Update UI - Results
-            self._update_result_row(self.result_gross, f"${gross_proceeds:.2f}")
-            self._update_result_row(self.result_cost_basis, f"${total_cost_basis:.2f}")
+            # Batch update all UI values (no individual .update() calls)
+            self._set_result_value(self.result_gross, f"${gross_proceeds:,.2f}")
+            self._set_result_value(self.result_purchase_cost, f"${total_price_paid:,.2f}")
+            self._set_result_value(self.result_fmv_basis, f"${total_cost_basis:,.2f}")
             
             gain_sign = "+" if capital_gain >= 0 else ""
-            self._update_result_row(self.result_capital_gain, f"{gain_sign}${capital_gain:.2f}")
-            self._update_result_row(self.result_capital_tax, f"-${capital_tax:.2f}")
-            self._update_result_row(self.result_net_usd, f"${net_proceeds_usd:.2f}")
-            self._update_result_row(self.result_net_ils, f"₪{net_proceeds_ils:,.2f}")
+            self._set_result_value(self.result_capital_gain, f"{gain_sign}${capital_gain:,.2f}")
+            self._set_result_value(self.result_capital_tax, f"-${capital_tax:,.2f}")
+            self._set_result_value(self.result_net_usd, f"${net_proceeds_usd:,.2f}")
+            self._set_result_value(self.result_net_ils, f"₪{net_proceeds_ils:,.2f}")
             
-            # Update summary
-            self._update_summary_item(self.summary_discount, f"${total_discount:.2f}")
-            self._update_summary_item(self.summary_tax_paid, f"${tax_on_discount:.2f}")
-            self._update_summary_item(self.summary_tax_sale, f"${capital_tax:.2f}")
-            self._update_summary_item(self.summary_net_benefit, f"${net_benefit:.2f}")
+            # Update investment profit summary
+            self._set_summary_value(self.summary_discount, f"${total_discount:,.2f}")
+            self._set_summary_value(self.summary_tax_paid, f"${tax_on_discount:,.2f}")
+            self._set_summary_sublabel(self.summary_tax_paid, f"({int(self.selected_tax_rate*100)}% מס שולי)")
+            self._set_summary_value(self.summary_tax_sale, f"${capital_tax:,.2f}")
+            self._set_summary_value(self.summary_total_profit, f"${total_profit:,.2f}")
             
-            # Update the tax rate label in summary_tax_paid
-            self._update_summary_sublabel(self.summary_tax_paid, f"({int(self.selected_tax_rate*100)}% מס שולי)")
-            
-            # Update lot summary
+            # Update lot summary row
             if hasattr(self, 'summary_row') and self.summary_row:
                 self.summary_row.controls[0].content.controls[0].value = str(selected_lots)
-                self.summary_row.controls[1].content.controls[0].value = f"{total_shares:.2f}" if total_shares != int(total_shares) else str(int(total_shares))
-                self.summary_row.controls[2].content.controls[0].value = f"${gross_proceeds:.2f}"
-                self.summary_row.update()
-        except Exception:
+                shares_str = f"{total_shares:.2f}" if total_shares != int(total_shares) else str(int(total_shares))
+                self.summary_row.controls[1].content.controls[0].value = shares_str
+                self.summary_row.controls[2].content.controls[0].value = f"${gross_proceeds:,.2f}"
+            
+            # Single page update for all changes - much faster!
+            if self.flet_page:
+                self.flet_page.update()
+                
+        except Exception as e:
             pass  # Control not yet added to page
     
-    def _update_result_row(self, row: ft.Container, value: str):
-        """Update a result row value"""
+    def _set_result_value(self, row: ft.Container, value: str):
+        """Set a result row value (no update call)"""
         try:
             row.content.controls[-1].value = value
-            row.update()
         except Exception:
             pass
     
-    def _update_summary_item(self, item: ft.Container, value: str):
-        """Update a summary item value"""
+    def _set_summary_value(self, item: ft.Container, value: str):
+        """Set a summary item value (no update call)"""
         try:
             item.content.controls[0].value = value
-            item.update()
         except Exception:
             pass
     
-    def _update_summary_sublabel(self, item: ft.Container, sublabel: str):
-        """Update a summary item sublabel (third line)"""
+    def _set_summary_sublabel(self, item: ft.Container, sublabel: str):
+        """Set a summary item sublabel (no update call)"""
         try:
             item.content.controls[2].value = sublabel
-            item.update()
         except Exception:
             pass
     

@@ -880,11 +880,16 @@ class EquatePlusReader:
             # The Archive table has transacted quantities
             await self._try_archived_section()
             
-            # Step 5: Try CSV download if available
-            await self._try_csv_download()
+            # Step 5: Try CSV download if available (SKIP if we already have good data)
+            if not self.purchases or len(self.purchases) < 3:
+                await report_status("Trying CSV download as backup...")
+                await self._try_csv_download()
+            else:
+                self.warnings.append(f"Skipping CSV download - already have {len(self.purchases)} purchases")
             
             # Step 6: If still no purchases, try text-based extraction as fallback
             if not self.purchases:
+                await report_status("Trying text extraction fallback...")
                 page_text = await self.page.inner_text("body")
                 self._extract_purchase_shares_from_text(page_text)
                     
@@ -973,6 +978,7 @@ class EquatePlusReader:
                 report_status("Cross-referencing Archive with purchases...")
                 # Cross-reference with purchases to add transacted quantities
                 self._cross_reference_with_archive()
+                report_status(f"✅ Cross-reference complete! {len(self.purchases)} purchases found")
                     
         except Exception as e:
             self.warnings.append(f"History/Archive error: {str(e)}")
@@ -1394,70 +1400,108 @@ class EquatePlusReader:
         """
         Cross-reference purchases with archive data to add transacted quantities.
         
+        OPTIMIZED: Uses date-indexed lookup with smart fallback for O(n) performance
+        instead of O(n×m) nested loops.
+        
         Note: Archive TABLE uses ALLOCATION dates, CSV uses CONTRIBUTION dates.
         These can differ by several days for the same purchase.
         
-        Strategy: PRIORITIZE archive entries with trans > 0 over entries with trans = 0
+        Strategy:
+        1. Build date index for O(1) lookups
+        2. Try exact date match first
+        3. Fall back to ±7 day window if needed
+        4. Early exit on perfect matches
+        5. Prioritize entries with trans > 0
         """
         from datetime import timedelta
+        from collections import defaultdict
         
         if not hasattr(self, 'archive_data') or not self.archive_data:
             self.warnings.append("No archive data to cross-reference")
             return
         
-        # Sort archive_data to prioritize entries with non-zero transacted values
-        # This ensures we match good data (from table) before bad data (from CSV)
-        sorted_archive = sorted(
-            enumerate(self.archive_data),
-            key=lambda x: (0 if x[1]['transacted_quantity'] > 0 else 1, x[0])
-        )
+        # Build date index: date -> list of (idx, entry) sorted by quality (trans>0 first)
+        date_index = defaultdict(list)
+        for idx, entry in enumerate(self.archive_data):
+            date_index[entry['date']].append((idx, entry))
         
-        self.warnings.append(f"Archive entries with trans>0: {sum(1 for e in self.archive_data if e['transacted_quantity'] > 0)}")
+        # Sort each date's entries: trans>0 first, then by index
+        for date in date_index:
+            date_index[date].sort(key=lambda x: (0 if x[1]['transacted_quantity'] > 0 else 1, x[0]))
+        
+        trans_count = sum(1 for e in self.archive_data if e['transacted_quantity'] > 0)
+        self.warnings.append(f"Archive entries with trans>0: {trans_count}")
         
         matched = 0
         used_archive_indices = set()
+        
+        def is_qty_match(purchase_qty: Decimal, archive_qty: Decimal) -> bool:
+            """Check if quantities match within 0.1%"""
+            if purchase_qty == 0:
+                return archive_qty == 0
+            return abs(purchase_qty - archive_qty) < purchase_qty * Decimal("0.001")
+        
+        def get_candidates(target_date, window_days: int = 7):
+            """Get archive candidates for a date range, sorted by quality"""
+            candidates = []
+            for day_offset in range(window_days + 1):
+                # Check exact date first, then expand outward
+                if day_offset == 0:
+                    dates_to_check = [target_date]
+                else:
+                    dates_to_check = [
+                        target_date + timedelta(days=day_offset),
+                        target_date - timedelta(days=day_offset)
+                    ]
+                
+                for check_date in dates_to_check:
+                    if check_date in date_index:
+                        for idx, entry in date_index[check_date]:
+                            if idx not in used_archive_indices:
+                                candidates.append((idx, entry, day_offset))
+            return candidates
         
         for purchase in self.purchases:
             if purchase.transacted_quantity is not None and purchase.transacted_quantity > 0:
                 continue  # Already has valid transacted data
             
-            best_match = None
-            best_match_idx = None
+            # Get candidates within ±7 day window, starting with exact date
+            candidates = get_candidates(purchase.acquisition_date, window_days=7)
             
-            for idx, archive_entry in sorted_archive:
-                if idx in used_archive_indices:
-                    continue
-                
-                archive_date = archive_entry['date']
+            if not candidates:
+                continue
+            
+            best_match = None
+            
+            for idx, archive_entry, day_offset in candidates:
                 archive_qty = archive_entry['allocation_quantity']
                 archive_trans = archive_entry['transacted_quantity']
                 
-                # Check quantity match (within 0.1%)
-                qty_diff = abs(purchase.quantity - archive_qty)
-                qty_match = qty_diff < purchase.quantity * Decimal("0.001")
+                qty_match = is_qty_match(purchase.quantity, archive_qty)
+                exact_date = (day_offset == 0)
                 
-                # Check date proximity
-                date_diff = abs((purchase.acquisition_date - archive_date).days)
-                exact_date = purchase.acquisition_date == archive_date
-                close_date = date_diff <= 7
-                
-                # Scoring: prioritize entries with actual transacted data
-                # trans>0 bonus = 1000, exact date = 100, qty match = 50, close date = 10
+                # Scoring: trans>0 (1000) + exact_date (100) + qty_match (50) + close_date (10)
                 score = 0
                 if archive_trans > 0:
-                    score += 1000  # Big bonus for having actual transacted data
+                    score += 1000
                 if exact_date:
                     score += 100
                 if qty_match:
                     score += 50
-                if close_date and not exact_date:
-                    score += 10
+                if not exact_date and day_offset <= 7:
+                    score += max(0, 10 - day_offset)  # Closer dates score higher
                 
                 # Must have at least qty match OR exact date
-                if qty_match or exact_date:
-                    if best_match is None or score > best_match[0]:
-                        best_match = (score, archive_entry, idx)
-                        best_match_idx = idx
+                if not (qty_match or exact_date):
+                    continue
+                
+                # EARLY EXIT: Perfect match found (trans>0, exact date, qty match)
+                if score >= 1150:  # 1000 + 100 + 50
+                    best_match = (score, archive_entry, idx)
+                    break  # Can't do better than this!
+                
+                if best_match is None or score > best_match[0]:
+                    best_match = (score, archive_entry, idx)
             
             if best_match:
                 score, archive_entry, idx = best_match

@@ -2,11 +2,15 @@
 
 ### ESPP Tool & Espresso — Your daily dose of IBM ESPP cost basis management!
 
-![GUI Screenshot](docs/gui-preview.png)
+<p align="center">
+  <img src="docs/gui-preview.png" alt="ESPPresso GUI" width="800">
+</p>
 
-> 🔴 **For Red Hat Users** | Build & Design by **Asaf Alfandary**
-> 
-> Contribute: [gitlab.cee.redhat.com/aalfanda/ESPPresso](https://gitlab.cee.redhat.com/aalfanda/ESPPresso)
+<p align="center">
+  <strong>🔴 For Red Hat Users</strong> &nbsp;|&nbsp; Build & Design by <strong>Asaf Alfandary</strong>
+  <br>
+  <a href="https://gitlab.cee.redhat.com/aalfanda/ESPPresso">gitlab.cee.redhat.com/aalfanda/ESPPresso</a>
+</p>
 
 ---
 
@@ -64,7 +68,6 @@ source venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
-pip install flet
 
 # Install browser for EquatePlus sync
 playwright install chromium
@@ -76,8 +79,7 @@ pip install -e .
 ### Launch the GUI ☕
 
 ```bash
-source venv/bin/activate
-python -c "from src.espp_tool.gui.app import run_gui; run_gui(web=True)"
+espp gui --web
 ```
 
 This opens ESPPresso in your browser at `http://127.0.0.1:PORT`
@@ -97,13 +99,17 @@ Connect to EquatePlus and extract your ESPP purchase history.
 ### 2️⃣ Calculator Tab (IBKR Cost Basis)
 Calculate and track cost basis for IBKR transfers.
 
-| Step | Action |
-|------|--------|
-| **Steps 1-6** | Follow on-screen instructions to navigate IBKR |
-| **Step 7** | Enter Transfer Date and Account Number |
-| **Step 8** | Add lots: Select acquisition date, enter quantity |
-| **Copy** | Click to copy each Total Cost to clipboard |
-| **Mark Done** | Save completed transfers for future reference |
+**Steps 1-6:** Follow the on-screen instructions to navigate IBKR
+
+**Step 7:** Enter the Transfer Date and Account Number from IBKR
+
+**Step 8:** Add your lots
+- Select **Acquisition Date** from dropdown (auto-populated from sync)
+- Enter **Quantity** from IBKR
+- See **FMV/Share** and **Total Cost** calculated automatically
+- Click **Copy** to copy each total cost to clipboard
+
+**Mark as Done:** Save completed transfers for future reference
 
 ### 3️⃣ Settings Tab
 Configure your preferences and view system information.
@@ -112,15 +118,15 @@ Configure your preferences and view system information.
 
 ## 🧮 How FMV is Calculated
 
-ESPP shares are purchased at a **15% discount**. The IRS requires you to report the **Fair Market Value** (full price):
+ESPP shares are purchased at a **15% discount**. The IRS requires you to report the **Fair Market Value** (full price), not the discounted price you paid.
 
 ```
 FMV = Purchase_Price ÷ 0.85
+
 Cost_Basis = FMV × Quantity
 ```
 
 **Example:**
-
 | Field | Value |
 |-------|-------|
 | Purchase Price | $157.68 (what you paid) |
@@ -136,6 +142,8 @@ For those who prefer the command line:
 
 | Command | Description |
 |---------|-------------|
+| `espp gui` | Launch graphical interface |
+| `espp gui --web` | Launch GUI in web browser |
 | `espp sync` | Extract data from EquatePlus |
 | `espp ibkr-update --date DATE --account ID` | Calculate cost basis for a transfer |
 | `espp calculate` | Manual FMV calculation |
@@ -191,24 +199,40 @@ ESPPresso/
 
 ## ❓ FAQ
 
-**Where do I find lot details in IBKR?**
+<details>
+<summary><strong>Where do I find lot details in IBKR?</strong></summary>
+
 1. Login to IBKR Client Portal
 2. Go to **Performance & Reports** → **Tax Documents** → **Cost Basis**
 3. Select your account, click **Continue**
 4. Click **Position Transfer** tab
 5. Select the transfer date
 6. You'll see each lot with: Acquisition Date, Quantity, Total Cost
+</details>
 
-**What if I have multiple transfers?**
-Use the Calculator tab for each transfer date. Mark each one as "Done" to track your progress.
+<details>
+<summary><strong>What if I have multiple transfers?</strong></summary>
 
-**What if EquatePlus sync fails?**
+Use the Calculator tab for each transfer date. Mark each one as "Done" to track your progress. All completed transfers are saved and visible in the "Completed Transfer Dates" section.
+</details>
+
+<details>
+<summary><strong>What if EquatePlus sync fails?</strong></summary>
+
 1. Check the Activity Log for error details
 2. The tool saves data as it goes - check `data/` folder
 3. Try clicking **Start Sync** again
+</details>
 
-**Can I use this without EquatePlus?**
-Yes! Use the CLI manual mode: `espp calculate`
+<details>
+<summary><strong>Can I use this without EquatePlus?</strong></summary>
+
+Yes! Use the CLI manual mode:
+```bash
+espp calculate
+```
+Enter your purchase data manually (date, price, quantity).
+</details>
 
 ---
 
@@ -237,9 +261,7 @@ MIT License - Use at your own risk.
 - Not affiliated with IBM, Red Hat, Computershare, or Interactive Brokers
 - The author is not responsible for any errors in cost basis calculations
 
----
-
-<p align="center">
+---<p align="center">
   <strong>☕ ESPPresso</strong> — Making ESPP cost basis management a breeze!
   <br><br>
   <em>Build & Design by Asaf Alfandary</em>

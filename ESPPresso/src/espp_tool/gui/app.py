@@ -400,11 +400,12 @@ class ESPPApp:
             self._build_sell_screen,  # Sale Calculator
             self._build_settings_screen,
         ]
-        self.content_area.content = ft.Column(
-            [screens[index]()],
-            scroll=ft.ScrollMode.AUTO,
-            expand=True,
-        )
+        # Get screen content
+        screen_content = screens[index]()
+        
+        # Simply set the screen content directly
+        # The parent content_area Container already has bgcolor set
+        self.content_area.content = screen_content
         
         screen_names = ["Sync", "Calculator", "Sell", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
