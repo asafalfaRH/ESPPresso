@@ -74,8 +74,14 @@ class ESPPApp:
         # Sell screen instance
         self.sell_screen = None
         
-        # Load completed dates from file
+        # IBKR Settings
+        self.ibkr_account_id = ""
+        self.ibkr_flex_token = ""
+        self.settings_file = Path("data/ibkr_settings.json")
+        
+        # Load saved data
         self._load_calc2_data()
+        self._load_ibkr_settings()
     
     def main(self, page: ft.Page):
         """Main entry point called by Flet"""
@@ -1306,6 +1312,34 @@ class ESPPApp:
         except Exception as ex:
             self._log(f"Failed to save data: {ex}", "error")
     
+    def _load_ibkr_settings(self):
+        """Load IBKR settings from persistent storage"""
+        import json
+        try:
+            if self.settings_file.exists():
+                with open(self.settings_file, 'r') as f:
+                    data = json.load(f)
+                    self.ibkr_account_id = data.get('account_id', '')
+                    self.ibkr_flex_token = data.get('flex_token', '')
+        except Exception:
+            self.ibkr_account_id = ""
+            self.ibkr_flex_token = ""
+    
+    def _save_ibkr_settings(self):
+        """Save IBKR settings to persistent storage"""
+        import json
+        try:
+            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.settings_file, 'w') as f:
+                json.dump({
+                    'account_id': self.ibkr_account_id,
+                    'flex_token': self.ibkr_flex_token,
+                }, f, indent=2)
+            return True
+        except Exception as ex:
+            self._log(f"Failed to save settings: {ex}", "error")
+            return False
+    
     def _build_calculator2_screen(self):
         """Build the enhanced Calculator2 screen"""
         # Get acquisition dates from sync data
@@ -1956,6 +1990,40 @@ class ESPPApp:
     
     def _build_ibkr_settings_card(self):
         """Build IBKR settings card"""
+        # Create text fields with stored references
+        self.account_id_field = ft.TextField(
+            label="Account ID",
+            hint_text="UXXXXXXXX",
+            value=self.ibkr_account_id,
+            width=300,
+            bgcolor=Colors.BG_ELEVATED,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+        )
+        
+        self.flex_token_field = ft.TextField(
+            label="Flex Token",
+            hint_text="Your Flex Web Service token",
+            value=self.ibkr_flex_token,
+            width=300,
+            password=True,
+            can_reveal_password=True,
+            bgcolor=Colors.BG_ELEVATED,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+        )
+        
+        def on_save_click(e):
+            # Read values from fields
+            self.ibkr_account_id = self.account_id_field.value or ""
+            self.ibkr_flex_token = self.flex_token_field.value or ""
+            
+            # Save to file
+            if self._save_ibkr_settings():
+                self._log("✓ IBKR settings saved successfully!", "success")
+            else:
+                self._log("Failed to save settings", "error")
+        
         return ft.Container(
             content=ft.Column([
                 ft.Row([
@@ -1968,23 +2036,9 @@ class ESPPApp:
                 ]),
                 ft.Container(height=Spacing.LG),
                 
-                ft.TextField(
-                    label="Account ID",
-                    hint_text="UXXXXXXXX",
-                    width=300,
-                    bgcolor=Colors.BG_ELEVATED,
-                    border_color=Colors.BORDER,
-                ),
+                self.account_id_field,
                 ft.Container(height=Spacing.SM),
-                ft.TextField(
-                    label="Flex Token",
-                    hint_text="Your Flex Web Service token",
-                    width=300,
-                    password=True,
-                    can_reveal_password=True,
-                    bgcolor=Colors.BG_ELEVATED,
-                    border_color=Colors.BORDER,
-                ),
+                self.flex_token_field,
                 
                 ft.Container(height=Spacing.LG),
                 
@@ -1992,7 +2046,7 @@ class ESPPApp:
                     ft.Button(
                         content=ft.Text("Save", color=Colors.TEXT_PRIMARY),
                         bgcolor=Colors.RED,
-                        on_click=lambda e: self._log("Settings saved (not implemented)", "warning"),
+                        on_click=on_save_click,
                     ),
                 ]),
             ]),
