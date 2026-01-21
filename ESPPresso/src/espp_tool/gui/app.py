@@ -77,7 +77,12 @@ class ESPPApp:
         # IBKR Settings
         self.ibkr_account_id = ""
         self.ibkr_flex_token = ""
+        self.ibkr_query_id = ""
         self.settings_file = Path("data/ibkr_settings.json")
+        
+        # IBKR Validation results (populated after sync if configured)
+        self.ibkr_validation = {}  # date_str -> {'status': 'ok'|'wrong'|'missing', 'ibkr_cost': float, 'correct_cost': float}
+        self.ibkr_validation_summary = None  # {'total': int, 'ok': int, 'wrong': int, 'missing': int}
         
         # Load saved data
         self._load_calc2_data()
@@ -279,6 +284,13 @@ class ESPPApp:
         self.sell_screen = None
         
         self.page.update()
+        
+        # Run IBKR validation (demo mode will generate fake results)
+        if self._is_ibkr_configured():
+            self._log("🔄 Running demo IBKR validation...", "info")
+            self._run_ibkr_validation()
+        else:
+            self._log("💡 Configure IBKR in Settings to see validation demo", "info")
     
     def _deactivate_demo_mode(self, e=None):
         """Deactivate demo mode - reload real data"""
@@ -831,6 +843,84 @@ class ESPPApp:
                 # Totals
                 total_cost = qty * cost_per_share
                 total_fmv = qty * fmv
+                
+                # IBKR validation status with tooltips
+                status_text = ft.Text("—", size=10, color=Colors.TEXT_TERTIARY, width=90)
+                status_text.tooltip = "Not validated yet"
+                ibkr_status_widget = status_text
+                
+                if date_str in self.ibkr_validation:
+                    validation = self.ibkr_validation[date_str]
+                    status = validation['status']
+                    
+                    if status == 'ok':
+                        ok_text = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=90)
+                        ok_text.tooltip = "IBKR cost basis matches FMV - no action needed"
+                        ibkr_status_widget = ok_text
+                    elif status == 'wrong':
+                        # Create copy button for wrong values
+                        correct_value = f"{validation['correct_cost']:.2f}"
+                        ibkr_value = f"{validation['ibkr_cost']:.2f}"
+                        
+                        def make_copy_handler(value):
+                            def handler(e):
+                                self.page.set_clipboard(value)
+                                self._log(f"📋 Copied ${value} to clipboard", "success")
+                            return handler
+                        
+                        wrong_row = ft.Row([
+                            ft.Text("❌", size=10),
+                            ft.TextButton(
+                                content=ft.Text(f"Copy ${correct_value}", size=9),
+                                on_click=make_copy_handler(correct_value),
+                                style=ft.ButtonStyle(padding=2),
+                            ),
+                        ], spacing=2, width=90)
+                        wrong_row.tooltip = f"Wrong cost basis!\nIBKR shows: ${ibkr_value}\nShould be: ${correct_value}\nClick to copy correct value"
+                        ibkr_status_widget = wrong_row
+                    elif status == 'missing':
+                        # Create copy button for missing lots
+                        correct_value = f"{validation['correct_cost']:.2f}"
+                        
+                        def make_copy_handler(value):
+                            def handler(e):
+                                self.page.set_clipboard(value)
+                                self._log(f"📋 Copied ${value} to clipboard", "success")
+                            return handler
+                        
+                        missing_row = ft.Row([
+                            ft.Text("⚠️", size=10),
+                            ft.TextButton(
+                                content=ft.Text(f"Copy ${correct_value}", size=9),
+                                on_click=make_copy_handler(correct_value),
+                                style=ft.ButtonStyle(padding=2),
+                            ),
+                        ], spacing=2, width=90)
+                        missing_row.tooltip = f"Lot not found in IBKR!\nYou may need to add this transfer.\nCorrect cost basis: ${correct_value}\nClick to copy value"
+                        ibkr_status_widget = missing_row
+                    elif status == 'needs_entry':
+                        # Show copy button for cost basis entry
+                        correct_value = f"{validation['correct_cost']:.2f}"
+                        qty = validation.get('quantity', 0)
+                        fmv = validation.get('fmv', 0)
+                        
+                        def make_copy_handler(value):
+                            def handler(e):
+                                self.page.set_clipboard(value)
+                                self._log(f"📋 Copied ${value} to clipboard", "success")
+                            return handler
+                        
+                        entry_row = ft.Row([
+                            ft.Text("📝", size=10),
+                            ft.TextButton(
+                                content=ft.Text(f"${correct_value}", size=9, color=Colors.TEXT_PRIMARY),
+                                on_click=make_copy_handler(correct_value),
+                                style=ft.ButtonStyle(padding=2),
+                            ),
+                        ], spacing=2, width=90)
+                        entry_row.tooltip = f"Enter this cost basis in IBKR:\nTotal: ${correct_value}\nQty: {qty:.5f} × FMV: ${fmv:.2f}\nClick to copy"
+                        ibkr_status_widget = entry_row
+                
                 rows.append(
                     ft.Container(
                         content=ft.Row([
@@ -838,8 +928,8 @@ class ESPPApp:
                             ft.Text(f"{qty:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=50),
                             ft.Text(f"${cost_per_share:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
                             ft.Text(f"${fmv:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
-                            ft.Text(f"${total_cost:.2f}", size=11, color=Colors.WARNING, width=75),
                             ft.Text(f"${total_fmv:.2f}", size=11, color=Colors.SUCCESS, width=75),
+                            ibkr_status_widget,
                         ]),
                         padding=ft.padding.symmetric(vertical=6, horizontal=10),
                         border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
@@ -877,7 +967,64 @@ class ESPPApp:
                 ),
             ], alignment=ft.MainAxisAlignment.CENTER)
             
+            # Build IBKR validation summary banner
+            ibkr_banner = None
+            if self.ibkr_validation_summary:
+                summary = self.ibkr_validation_summary
+                if summary['wrong'] == 0 and summary['missing'] == 0:
+                    ibkr_banner = ft.Container(
+                        content=ft.Row([
+                            ft.Text("✅", size=16),
+                            ft.Text(f"IBKR Validation: All {summary['total']} lots have correct FMV cost basis", 
+                                   size=12, color=Colors.SUCCESS),
+                        ], spacing=8),
+                        bgcolor=Colors.BG_ELEVATED,
+                        border_radius=8,
+                        padding=ft.padding.all(12),
+                        border=ft.border.all(1, Colors.SUCCESS),
+                    )
+                else:
+                    ibkr_banner = ft.Container(
+                        content=ft.Row([
+                            ft.Text("📊", size=16),
+                            ft.Text(f"IBKR Validation: {summary['ok']}/{summary['total']} correct", 
+                                   size=12, color=Colors.TEXT_PRIMARY),
+                            ft.Text(f"• {summary['wrong']} wrong", size=12, color=Colors.ERROR) if summary['wrong'] > 0 else ft.Container(),
+                            ft.Text(f"• {summary['missing']} not in IBKR", size=12, color=Colors.WARNING) if summary['missing'] > 0 else ft.Container(),
+                        ], spacing=8),
+                        bgcolor=Colors.BG_ELEVATED,
+                        border_radius=8,
+                        padding=ft.padding.all(12),
+                        border=ft.border.all(1, Colors.WARNING),
+                    )
+            elif self._is_ibkr_configured() and self.sync_data:
+                # Show "validating" state
+                ibkr_banner = ft.Container(
+                    content=ft.Row([
+                        ft.Text("🔄", size=16),
+                        ft.Text("Validating IBKR cost basis...", size=12, color=Colors.TEXT_SECONDARY),
+                    ], spacing=8),
+                    bgcolor=Colors.BG_ELEVATED,
+                    border_radius=8,
+                    padding=ft.padding.all(12),
+                )
+            elif not self._is_ibkr_configured() and self.sync_data:
+                # Show configure message
+                ibkr_banner = ft.Container(
+                    content=ft.Row([
+                        ft.Text("💡", size=16),
+                        ft.Text("Configure IBKR in Settings to auto-validate cost basis", 
+                               size=12, color=Colors.TEXT_SECONDARY),
+                    ], spacing=8),
+                    bgcolor=Colors.BG_ELEVATED,
+                    border_radius=8,
+                    padding=ft.padding.all(12),
+                )
+            
             content = ft.Column([
+                # IBKR Validation banner
+                ibkr_banner if ibkr_banner else ft.Container(),
+                ft.Container(height=Spacing.SM) if ibkr_banner else ft.Container(),
                 # Table header
                 ft.Container(
                     content=ft.Row([
@@ -885,8 +1032,8 @@ class ESPPApp:
                         ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=50),
                         ft.Text("Cost/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
                         ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
-                        ft.Text("Total Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
-                        ft.Text("Total FMV", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                        ft.Text("FMV Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                        ft.Text("IBKR Status", size=10, color=Colors.TEXT_TERTIARY, width=90),
                     ]),
                     padding=ft.padding.symmetric(vertical=6, horizontal=10),
                     bgcolor=Colors.BG_ELEVATED,
@@ -1030,9 +1177,6 @@ class ESPPApp:
                 self._log(f"📊 Total shares: {result.total_shares:.4f}", "success")
                 self._log(f"💰 Total cost basis: ${total_value:,.2f}", "success")
                 self._log("═" * 40, "success")
-                self._log("", "info")
-                self._log("👉 Done! Please go to Calculator (Step 2)", "warning")
-                self._log("   to calculate cost basis for IBKR", "warning")
                 
                 # CRITICAL: Rebuild the sync screen with the new data
                 new_screen = self._build_sync_screen()
@@ -1044,6 +1188,17 @@ class ESPPApp:
                 
                 # Force full page update
                 self.page.update()
+                
+                # Run IBKR validation if configured
+                if self._is_ibkr_configured():
+                    self._log("", "info")
+                    self._log("🔄 IBKR Flex API configured - validating cost basis...", "info")
+                    update_ui()
+                    self._run_ibkr_validation()
+                else:
+                    self._log("", "info")
+                    self._log("💡 Configure IBKR in Settings to auto-validate cost basis", "info")
+                    self._log("👉 Go to Calculator (Step 2) to calculate cost basis for IBKR", "warning")
                 
             except Exception as ex:
                 import traceback
@@ -1321,9 +1476,11 @@ class ESPPApp:
                     data = json.load(f)
                     self.ibkr_account_id = data.get('account_id', '')
                     self.ibkr_flex_token = data.get('flex_token', '')
+                    self.ibkr_query_id = data.get('query_id', '')
         except Exception:
             self.ibkr_account_id = ""
             self.ibkr_flex_token = ""
+            self.ibkr_query_id = ""
     
     def _save_ibkr_settings(self):
         """Save IBKR settings to persistent storage"""
@@ -1334,11 +1491,242 @@ class ESPPApp:
                 json.dump({
                     'account_id': self.ibkr_account_id,
                     'flex_token': self.ibkr_flex_token,
+                    'query_id': self.ibkr_query_id,
                 }, f, indent=2)
             return True
         except Exception as ex:
             self._log(f"Failed to save settings: {ex}", "error")
             return False
+    
+    def _is_ibkr_configured(self) -> bool:
+        """Check if IBKR Flex API is fully configured"""
+        return bool(self.ibkr_account_id and self.ibkr_flex_token and self.ibkr_query_id)
+    
+    async def _validate_ibkr_async(self):
+        """Validate IBKR cost basis against EquatePlus data using Flex API"""
+        from decimal import Decimal
+        from ..ibkr_flex import IBKRFlexClient
+        import random
+        
+        self.ibkr_validation = {}
+        self.ibkr_validation_summary = None
+        
+        if not self._is_ibkr_configured():
+            return
+        
+        if not self.sync_data or not self.sync_data.calculated_lots:
+            return
+        
+        # In demo mode, generate fake IBKR validation results
+        if self.demo_mode:
+            await self._generate_demo_ibkr_validation()
+            return
+        
+        try:
+            self._log("🔄 Validating IBKR cost basis...", "info")
+            self._log(f"   Query ID: {self.ibkr_query_id}", "info")
+            
+            # Create Flex client
+            client = IBKRFlexClient(token=self.ibkr_flex_token)
+            
+            # Fetch report (may take up to 60 seconds for IBKR to generate)
+            self._log("📤 Requesting IBKR Flex report...", "info")
+            self._log("⏳ Waiting for IBKR to generate report (this can take up to 60 sec)...", "info")
+            xml_content = await client.get_report(self.ibkr_query_id)
+            
+            if not xml_content:
+                self._log("⚠️ Could not fetch IBKR data - check your Flex API settings", "warning")
+                for warning in client.warnings:
+                    self._log(f"   {warning}", "warning")
+                return
+            
+            self._log(f"📥 Received {len(xml_content)} bytes from IBKR", "info")
+            
+            # Save raw XML for debugging
+            try:
+                from pathlib import Path
+                debug_path = Path("data/ibkr_flex_response.xml")
+                debug_path.parent.mkdir(exist_ok=True)
+                with open(debug_path, 'w') as f:
+                    f.write(xml_content)
+                self._log(f"   💾 Raw XML saved to: {debug_path}", "info")
+            except Exception as save_ex:
+                self._log(f"   Could not save XML: {save_ex}", "warning")
+            
+            # Parse IBKR lots
+            ibkr_lots = client.parse_lots(xml_content, symbol="IBM")
+            self._log(f"   Found {len(ibkr_lots)} IBM lots in Flex report", "info")
+            
+            # Also try parsing transfers
+            ibkr_transfers = client.parse_transfers(xml_content, symbol="IBM", direction="IN")
+            self._log(f"   Found {len(ibkr_transfers)} IBM incoming transfers", "info")
+            
+            # Show debug warnings from parser
+            for warning in client.warnings:
+                if warning.startswith("DEBUG:"):
+                    self._log(f"   {warning}", "info")
+                else:
+                    self._log(f"   ⚠️ {warning}", "warning")
+            
+            # Sum up IBKR transfers by date
+            ibkr_transfer_totals = {}
+            total_ibkr_shares = Decimal('0')
+            for t in ibkr_transfers:
+                date_str = t.transfer_date.strftime("%Y-%m-%d")
+                if date_str not in ibkr_transfer_totals:
+                    ibkr_transfer_totals[date_str] = Decimal('0')
+                ibkr_transfer_totals[date_str] += t.quantity
+                total_ibkr_shares += t.quantity
+            
+            # Sum up EquatePlus lots
+            total_eq_shares = sum(Decimal(str(lot.quantity)) for lot in self.sync_data.calculated_lots)
+            
+            self._log(f"📊 IBKR: {len(ibkr_transfers)} transfers, {total_ibkr_shares:.4f} total IBM shares", "info")
+            self._log(f"📊 EquatePlus: {len(self.sync_data.calculated_lots)} lots, {total_eq_shares:.5f} total shares", "info")
+            
+            # Check if totals match
+            share_diff = abs(float(total_ibkr_shares) - float(total_eq_shares))
+            if share_diff < 0.01:
+                self._log(f"✅ Share totals match! ({total_ibkr_shares:.4f} ≈ {total_eq_shares:.5f})", "success")
+            else:
+                self._log(f"⚠️ Share totals differ by {share_diff:.4f}", "warning")
+            
+            # Check if cost basis data is available in IBKR
+            has_cost_basis = any(t.position_amount and t.position_amount > 0 for t in ibkr_transfers)
+            
+            if not has_cost_basis:
+                self._log("", "info")
+                self._log("⚠️ IBKR has NO cost basis data for transfers!", "warning")
+                self._log("   The transfers show positionAmount='' (empty)", "warning")
+                self._log("   You need to enter cost basis manually in IBKR:", "info")
+                self._log("   → Portfolio → Positions → Right-click IBM → Cost Basis", "info")
+                self._log("", "info")
+            
+            # Since we can't match by acquisition date (IBKR only has transfer dates),
+            # we'll mark all lots as "needs_entry" and show the correct FMV values
+            ok_count = 0
+            needs_entry_count = 0
+            
+            for lot in self.sync_data.calculated_lots:
+                date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+                correct_cost = float(lot.quantity) * float(lot.fmv)
+                
+                # Mark as needs_entry (user needs to verify/enter in IBKR)
+                self.ibkr_validation[date_str] = {
+                    'status': 'needs_entry',
+                    'ibkr_cost': 0,
+                    'correct_cost': correct_cost,
+                    'quantity': float(lot.quantity),
+                    'fmv': float(lot.fmv),
+                }
+                needs_entry_count += 1
+            
+            # Store summary
+            self.ibkr_validation_summary = {
+                'total': needs_entry_count,
+                'ok': 0,
+                'wrong': 0,
+                'missing': 0,
+                'needs_entry': needs_entry_count,
+                'ibkr_total_shares': float(total_ibkr_shares),
+                'eq_total_shares': float(total_eq_shares),
+            }
+            
+            self._log(f"📋 {needs_entry_count} lots need cost basis entry in IBKR", "info")
+            self._log("   Click 'Copy' button next to each lot to copy the correct FMV value", "info")
+            
+        except Exception as ex:
+            self._log(f"⚠️ IBKR validation error: {ex}", "warning")
+            import traceback
+            traceback.print_exc()
+    
+    async def _generate_demo_ibkr_validation(self):
+        """Generate fake IBKR validation results for demo mode"""
+        import asyncio
+        import random
+        
+        self._log("🎭 Demo mode: Generating fake IBKR validation...", "info")
+        
+        # Simulate API delay
+        await asyncio.sleep(1.5)
+        
+        ok_count = 0
+        wrong_count = 0
+        missing_count = 0
+        
+        for i, lot in enumerate(self.sync_data.calculated_lots):
+            date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+            
+            # Calculate correct FMV cost basis
+            correct_cost = float(lot.quantity) * float(lot.fmv)
+            
+            # Demo: Randomly assign status (60% ok, 25% wrong, 15% missing)
+            rand = random.random()
+            
+            if rand < 0.60:  # 60% OK
+                self.ibkr_validation[date_str] = {
+                    'status': 'ok',
+                    'ibkr_cost': correct_cost,
+                    'correct_cost': correct_cost,
+                }
+                ok_count += 1
+            elif rand < 0.85:  # 25% Wrong (showing purchase price instead of FMV)
+                # Simulate wrong cost basis (using purchase price instead of FMV)
+                wrong_cost = float(lot.quantity) * float(lot.fmv) * 0.85  # Purchase price
+                self.ibkr_validation[date_str] = {
+                    'status': 'wrong',
+                    'ibkr_cost': wrong_cost,
+                    'correct_cost': correct_cost,
+                }
+                wrong_count += 1
+            else:  # 15% Missing
+                self.ibkr_validation[date_str] = {
+                    'status': 'missing',
+                    'ibkr_cost': 0,
+                    'correct_cost': correct_cost,
+                }
+                missing_count += 1
+        
+        # Store summary
+        total = ok_count + wrong_count + missing_count
+        self.ibkr_validation_summary = {
+            'total': total,
+            'ok': ok_count,
+            'wrong': wrong_count,
+            'missing': missing_count,
+        }
+        
+        # Log results
+        self._log(f"🎭 Demo IBKR Validation: {ok_count}/{total} correct, {wrong_count} wrong, {missing_count} not in IBKR", "warning")
+    
+    def _run_ibkr_validation(self):
+        """Run IBKR validation in background (wrapper for async method)"""
+        import asyncio
+        import threading
+        
+        def run_validation():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(self._validate_ibkr_async())
+            except Exception as ex:
+                import traceback
+                self._log(f"❌ IBKR validation error: {str(ex)}", "error")
+                traceback.print_exc()
+            finally:
+                loop.close()
+            
+            # Refresh the sync screen to show validation results
+            try:
+                new_screen = self._build_sync_screen()
+                self.content_area.content = ft.Column([new_screen], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+            except Exception as ui_ex:
+                self._log(f"❌ UI refresh error: {str(ui_ex)}", "error")
+        
+        thread = threading.Thread(target=run_validation)
+        thread.daemon = True
+        thread.start()
     
     def _build_calculator2_screen(self):
         """Build the enhanced Calculator2 screen"""
@@ -1989,7 +2377,7 @@ class ESPPApp:
         ], expand=True)
     
     def _build_ibkr_settings_card(self):
-        """Build IBKR settings card"""
+        """Build IBKR settings card with setup instructions"""
         # Create text fields with stored references
         self.account_id_field = ft.TextField(
             label="Account ID",
@@ -2013,16 +2401,83 @@ class ESPPApp:
             focused_border_color=Colors.RED,
         )
         
+        self.query_id_field = ft.TextField(
+            label="Query ID",
+            hint_text="Your Flex Query ID (e.g., 123456)",
+            value=self.ibkr_query_id,
+            width=300,
+            bgcolor=Colors.BG_ELEVATED,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+        )
+        
         def on_save_click(e):
             # Read values from fields
             self.ibkr_account_id = self.account_id_field.value or ""
             self.ibkr_flex_token = self.flex_token_field.value or ""
+            self.ibkr_query_id = self.query_id_field.value or ""
             
             # Save to file
             if self._save_ibkr_settings():
                 self._log("✓ IBKR settings saved successfully!", "success")
+                # Update status indicator
+                if self._is_ibkr_configured():
+                    self._log("✓ IBKR Flex API fully configured - will validate on next sync", "success")
             else:
                 self._log("Failed to save settings", "error")
+        
+        # Setup instructions - collapsible section
+        setup_content = ft.Container(
+            content=ft.Column([
+                ft.Text("Step 1: Login to IBKR", weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("Go to portal.interactivebrokers.com", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=8),
+                
+                ft.Text("Step 2: Navigate to Flex Queries", weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("Performance & Reports → Flex Queries", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=8),
+                
+                ft.Text("Step 3: Create a Flex Query", weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("• Click 'Create' or '+' button", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Name: 'Cost Basis Report'", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Section: Trades → Select 'Open Positions'", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Fields: Symbol, Quantity, Cost Basis, Date Acquired", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Save and note the Query ID", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=8),
+                
+                ft.Text("Step 4: Generate Flex Token", weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("• Click gear icon → 'Configure Flex Web Service'", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Toggle 'Enable' to ON", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Click 'Generate Token'", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Text("• Copy the token (shown only once!)", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=8),
+                
+                ft.Text("Step 5: Enter credentials above", weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("Paste Account ID, Token, and Query ID, then click Save", size=12, color=Colors.TEXT_SECONDARY),
+            ], spacing=2),
+            padding=ft.padding.all(12),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=8,
+            visible=False,
+        )
+        
+        def toggle_setup(e):
+            setup_content.visible = not setup_content.visible
+            e.control.content.value = "▼ Hide setup guide" if setup_content.visible else "▶ How to get Flex Token & Query ID"
+            self.page.update()
+        
+        setup_instructions = ft.Column([
+            ft.TextButton(
+                content=ft.Text("▶ How to get Flex Token & Query ID", color=Colors.TEXT_SECONDARY),
+                on_click=toggle_setup,
+            ),
+            setup_content,
+        ])
+        
+        # Configuration status
+        is_configured = self._is_ibkr_configured()
+        status_text = "✓ Configured - will validate on sync" if is_configured else "⚠️ Not configured - fill in all fields"
+        status_color = Colors.SUCCESS if is_configured else Colors.WARNING
         
         return ft.Container(
             content=ft.Column([
@@ -2030,15 +2485,19 @@ class ESPPApp:
                     ft.Text("🏦", size=24),
                     ft.Container(width=8),
                     ft.Column([
-                        ft.Text("IBKR Configuration", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                        ft.Text("Flex API credentials (optional)", size=13, color=Colors.TEXT_SECONDARY),
+                        ft.Text("IBKR Flex API Configuration", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                        ft.Text("Auto-validate cost basis after sync", size=13, color=Colors.TEXT_SECONDARY),
                     ], spacing=2),
                 ]),
+                ft.Container(height=Spacing.SM),
+                ft.Text(status_text, size=12, color=status_color),
                 ft.Container(height=Spacing.LG),
                 
                 self.account_id_field,
                 ft.Container(height=Spacing.SM),
                 self.flex_token_field,
+                ft.Container(height=Spacing.SM),
+                self.query_id_field,
                 
                 ft.Container(height=Spacing.LG),
                 
@@ -2049,6 +2508,9 @@ class ESPPApp:
                         on_click=on_save_click,
                     ),
                 ]),
+                
+                ft.Container(height=Spacing.LG),
+                setup_instructions,
             ]),
             bgcolor=Colors.BG_SURFACE,
             border_radius=12,

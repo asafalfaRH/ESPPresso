@@ -41,12 +41,39 @@ class FlexLot:
     @classmethod
     def from_xml(cls, element: ET.Element) -> 'FlexLot':
         """Parse from XML element."""
+        # Try multiple possible date field names
+        date_str = None
+        for date_field in ['dateAcquired', 'openDateTime', 'acquiredDate', 'acquisitionDate', 'openDate', 'reportDate']:
+            date_str = element.get(date_field)
+            if date_str:
+                break
+        
+        if not date_str:
+            raise ValueError(f"No date field found in element. Available: {list(element.attrib.keys())}")
+        
+        # Parse date - handle different formats
+        acq_date = None
+        for fmt in ['%Y%m%d', '%Y-%m-%d', '%Y%m%d;%H%M%S', '%Y-%m-%d %H:%M:%S']:
+            try:
+                # Take only date part if datetime
+                acq_date = datetime.strptime(date_str.split(';')[0].split(' ')[0], fmt.split(';')[0].split(' ')[0]).date()
+                break
+            except ValueError:
+                continue
+        
+        if not acq_date:
+            raise ValueError(f"Could not parse date: {date_str}")
+        
+        # Try multiple field names for cost basis
+        cost_basis = Decimal(element.get('costBasis') or element.get('costBasisMoney') or '0')
+        cost_per_share = Decimal(element.get('costBasisPerShare') or element.get('costBasisPrice') or '0')
+        
         return cls(
             symbol=element.get('symbol', ''),
-            acquisition_date=datetime.strptime(element.get('dateAcquired', ''), '%Y%m%d').date(),
+            acquisition_date=acq_date,
             quantity=Decimal(element.get('quantity', '0')),
-            cost_basis=Decimal(element.get('costBasis', '0')),
-            cost_per_share=Decimal(element.get('costBasisPerShare', '0')),
+            cost_basis=cost_basis,
+            cost_per_share=cost_per_share,
             currency=element.get('currency', 'USD'),
         )
 
@@ -181,8 +208,8 @@ class IBKRFlexClient:
         self,
         reference_code: str,
         url: str,
-        max_attempts: int = 10,
-        wait_seconds: int = 5,
+        max_attempts: int = 20,
+        wait_seconds: int = 3,
     ) -> Optional[str]:
         """
         Fetch the generated report.
@@ -206,18 +233,30 @@ class IBKRFlexClient:
                 ) as response:
                     text = await response.text()
                     
-                    # Check if report is ready
-                    if '<FlexStatement' in text or '<FlexQueryResponse' in text:
+                    # Check if report is ready (actual data, not error response)
+                    # Must check for actual content, not just tag prefix
+                    if ('<FlexStatements>' in text or '<OpenPositions>' in text or 
+                        '<Transfers>' in text or '<Trades>' in text or
+                        ('queryName=' in text and '<FlexStatement ' in text)):
                         return text
                     
-                    # Check for errors
+                    # Check for errors / in-progress status
                     if '<ErrorCode>' in text:
                         root = ET.fromstring(text)
-                        error = root.find('.//ErrorMessage')
-                        if error is not None:
-                            self.warnings.append(f"Fetch error: {error.text}")
-                    
-                self.warnings.append(f"Report not ready, attempt {attempt + 1}/{max_attempts}")
+                        error_code = root.find('.//ErrorCode')
+                        error_msg = root.find('.//ErrorMessage')
+                        
+                        code = error_code.text if error_code is not None else "?"
+                        msg = error_msg.text if error_msg is not None else "Unknown"
+                        
+                        # 1019 = "Statement generation in progress" - just wait
+                        if code == "1019":
+                            self.warnings.append(f"⏳ IBKR generating report... (attempt {attempt + 1}/{max_attempts})")
+                        else:
+                            self.warnings.append(f"Fetch error {code}: {msg}")
+                    else:
+                        self.warnings.append(f"Report not ready, attempt {attempt + 1}/{max_attempts}")
+                
                 await asyncio.sleep(wait_seconds)
         
         return None
@@ -276,14 +315,38 @@ class IBKRFlexClient:
                 './/ChangeInPositionValue',
             ]
             
+            # Debug: show what elements exist
+            all_tags = set()
+            for elem in root.iter():
+                all_tags.add(elem.tag)
+            self.warnings.append(f"DEBUG: XML contains these element types: {sorted(all_tags)}")
+            
+            found_any = False
             for path in lot_paths:
-                for element in root.findall(path):
+                elements = root.findall(path)
+                if elements:
+                    self.warnings.append(f"DEBUG: Found {len(elements)} elements at path {path}")
+                    # Show first element's attributes
+                    if elements:
+                        first = elements[0]
+                        self.warnings.append(f"DEBUG: First {path} element attributes: {list(first.attrib.keys())}")
+                        # Show IBM-specific if exists
+                        for el in elements:
+                            if el.get('symbol', '').upper() == symbol.upper():
+                                self.warnings.append(f"DEBUG: IBM element found with attrs: {dict(el.attrib)}")
+                                found_any = True
+                                break
+                
+                for element in elements:
                     if element.get('symbol', '').upper() == symbol.upper():
                         try:
                             lot = FlexLot.from_xml(element)
                             lots.append(lot)
                         except Exception as e:
                             self.warnings.append(f"Error parsing lot: {e}")
+            
+            if not found_any:
+                self.warnings.append(f"DEBUG: No {symbol} elements found in any lot path")
         
         except ET.ParseError as e:
             self.warnings.append(f"XML parse error: {e}")
