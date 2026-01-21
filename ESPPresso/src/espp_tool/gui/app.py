@@ -42,13 +42,16 @@ def fetch_ibm_price() -> tuple[float | None, str]:
 class ESPPApp:
     """Main application controller"""
     
-    def __init__(self):
+    def __init__(self, demo_mode: bool = False):
         self.page: Optional[ft.Page] = None
         self.current_screen_index = 0
         self.content_area: Optional[ft.Container] = None
         self.log_entries: List[ft.Control] = []
         self.log_column: Optional[ft.Column] = None
         self.nav_column: Optional[ft.Column] = None
+        
+        # Demo mode flag
+        self.demo_mode = demo_mode
         
         # Sync data
         self.sync_data = None
@@ -79,7 +82,10 @@ class ESPPApp:
         self.page = page
         
         # Configure page - responsive layout
-        page.title = "ESPPresso ☕ - IBM Cost Basis Calculator"
+        title = "ESPPresso ☕ - IBM Cost Basis Calculator"
+        if self.demo_mode:
+            title = "🎭 DEMO MODE - ESPPresso ☕"
+        page.title = title
         page.bgcolor = Colors.BG_DARK
         page.theme_mode = ft.ThemeMode.DARK
         page.padding = 0
@@ -88,13 +94,18 @@ class ESPPApp:
         # Make page scrollable and responsive
         page.scroll = ft.ScrollMode.AUTO
         
-        # Load existing sync data
-        self._load_sync_data()
+        # Load sync data (demo or real)
+        if self.demo_mode:
+            self._load_demo_data()
+        else:
+            self._load_sync_data()
         
         # Build UI
         page.add(self._build_layout())
         page.update()
         
+        if self.demo_mode:
+            self._log("🎭 DEMO MODE - Using fake data for demonstration", "warning")
         self._log("ESPPresso GUI started ☕", "success")
         
         # Fetch IBM price in background (after UI is ready)
@@ -223,6 +234,71 @@ class ESPPApp:
                         self.fmv_lookup[date_key] = float(lot.fmv)
         except Exception as e:
             pass  # Will show "No data" in UI
+    
+    def _load_demo_data(self):
+        """Load demo data for demonstration mode"""
+        try:
+            from ..demo import generate_demo_sync_result, get_demo_fmv_lookup
+            
+            # Generate demo sync data
+            self.sync_data = generate_demo_sync_result(num_lots=12)
+            
+            # Build FMV lookup from demo data
+            self.fmv_lookup = get_demo_fmv_lookup(self.sync_data.calculated_lots)
+            
+        except Exception as e:
+            pass  # Fall back to empty
+    
+    def _activate_demo_mode(self, e=None):
+        """Activate demo mode - load demo data and refresh UI"""
+        from ..demo import generate_demo_sync_result, get_demo_fmv_lookup
+        
+        self.demo_mode = True
+        self._log("🎭 Loading demo data...", "info")
+        
+        # Generate demo data with a brief animation effect
+        self.sync_data = generate_demo_sync_result(num_lots=12)
+        self.fmv_lookup = get_demo_fmv_lookup(self.sync_data.calculated_lots)
+        
+        self._log(f"✓ Loaded {len(self.sync_data.calculated_lots)} demo lots", "success")
+        self._log("🎭 DEMO MODE ACTIVE - Data is fake!", "warning")
+        
+        # Update page title
+        self.page.title = "🎭 DEMO MODE - ESPPresso ☕"
+        
+        # Refresh the sync screen
+        self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+        
+        # Reset the sell screen so it reloads with demo data
+        self.sell_screen = None
+        
+        self.page.update()
+    
+    def _deactivate_demo_mode(self, e=None):
+        """Deactivate demo mode - reload real data"""
+        self.demo_mode = False
+        self._log("Exiting demo mode...", "info")
+        
+        # Clear and reload real data
+        self.sync_data = None
+        self.fmv_lookup = {}
+        self._load_sync_data()
+        
+        # Update page title
+        self.page.title = "ESPPresso ☕ - IBM Cost Basis Calculator"
+        
+        if self.sync_data:
+            self._log(f"✓ Loaded {len(self.sync_data.calculated_lots)} real lots", "success")
+        else:
+            self._log("No sync data found - sync from EquatePlus to load", "info")
+        
+        # Refresh the sync screen
+        self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+        
+        # Reset the sell screen
+        self.sell_screen = None
+        
+        self.page.update()
     
     def _build_layout(self):
         """Build the main layout"""
@@ -475,6 +551,25 @@ class ESPPApp:
             else:
                 last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
         
+        # Demo mode indicator
+        mode_badge = ft.Container(
+            content=ft.Text("READ-ONLY", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
+            bgcolor=Colors.SUCCESS,
+            padding=ft.padding.symmetric(horizontal=8, vertical=4),
+            border_radius=4,
+        )
+        
+        if self.demo_mode:
+            mode_badge = ft.Container(
+                content=ft.Row([
+                    ft.Text("🎭", size=14),
+                    ft.Text("DEMO MODE", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
+                ], spacing=4),
+                bgcolor=Colors.WARNING,
+                padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                border_radius=4,
+            )
+        
         return ft.Column([
             # Header with IBM price
             ft.Row([
@@ -486,12 +581,7 @@ class ESPPApp:
                 # IBM Price display
                 self._build_ibm_price_widget(),
                 ft.Container(width=12),
-                ft.Container(
-                    content=ft.Text("READ-ONLY", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
-                    bgcolor=Colors.SUCCESS,
-                    padding=ft.padding.symmetric(horizontal=8, vertical=4),
-                    border_radius=4,
-                ),
+                mode_badge,
             ]),
             ft.Container(height=Spacing.LG),
             
@@ -600,6 +690,40 @@ class ESPPApp:
     
     def _build_sync_control_card(self):
         """Build the sync control card"""
+        # Status text changes based on mode
+        if self.demo_mode:
+            status_text = "🎭 Demo data loaded"
+            status_color = Colors.WARNING
+        elif self.sync_data:
+            status_text = "✓ Sync data loaded"
+            status_color = Colors.SUCCESS
+        else:
+            status_text = "Ready to sync"
+            status_color = Colors.TEXT_SECONDARY
+        
+        # Demo button - toggle between demo/real mode
+        if self.demo_mode:
+            demo_button = ft.OutlinedButton(
+                content=ft.Text("Exit Demo Mode", color=Colors.WARNING),
+                style=ft.ButtonStyle(
+                    padding=ft.padding.symmetric(horizontal=16, vertical=8),
+                    shape=ft.RoundedRectangleBorder(radius=8),
+                    side=ft.BorderSide(1, Colors.WARNING),
+                ),
+                on_click=self._deactivate_demo_mode,
+            )
+        else:
+            demo_button = ft.OutlinedButton(
+                content=ft.Text("🎭 Load Demo Data", color=Colors.TEXT_SECONDARY),
+                style=ft.ButtonStyle(
+                    padding=ft.padding.symmetric(horizontal=16, vertical=8),
+                    shape=ft.RoundedRectangleBorder(radius=8),
+                    side=ft.BorderSide(1, Colors.BORDER),
+                ),
+                tooltip="Load fake data for demonstration (presentations)",
+                on_click=self._activate_demo_mode,
+            )
+        
         return ft.Container(
             content=ft.Column([
                 ft.Row([
@@ -615,13 +739,12 @@ class ESPPApp:
                 # Status area
                 ft.Container(
                     content=ft.Column([
-                        ft.Text("Ready to sync" if not self.sync_data else "✓ Sync data loaded", 
-                               size=15, color=Colors.SUCCESS if self.sync_data else Colors.TEXT_SECONDARY),
+                        ft.Text(status_text, size=15, color=status_color),
                     ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
                     padding=Spacing.XL,
                 ),
                 
-                # Info
+                # Info (hide in demo mode)
                 ft.Container(
                     content=ft.Column([
                         ft.Row([ft.Text("🔒", size=14), ft.Text("Safe Mode: Read-only access", size=11, color=Colors.TEXT_SECONDARY)], spacing=8),
@@ -631,10 +754,25 @@ class ESPPApp:
                     padding=Spacing.MD,
                     bgcolor=Colors.BG_ELEVATED,
                     border_radius=8,
+                    visible=not self.demo_mode,
+                ),
+                
+                # Demo mode info
+                ft.Container(
+                    content=ft.Column([
+                        ft.Row([ft.Text("🎭", size=14), ft.Text("Demo Mode: Using fake data", size=11, color=Colors.WARNING)], spacing=8),
+                        ft.Row([ft.Text("📊", size=14), ft.Text("All calculations work normally", size=11, color=Colors.TEXT_SECONDARY)], spacing=8),
+                        ft.Row([ft.Text("🔐", size=14), ft.Text("Safe for presentations", size=11, color=Colors.TEXT_SECONDARY)], spacing=8),
+                    ], spacing=8),
+                    padding=Spacing.MD,
+                    bgcolor=Colors.BG_ELEVATED,
+                    border_radius=8,
+                    border=ft.border.all(1, Colors.WARNING),
+                    visible=self.demo_mode,
                 ),
                 ft.Container(height=Spacing.LG),
                 
-                # Button
+                # Buttons
                 ft.Row([
                     ft.Button(
                         content=ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY),
@@ -644,7 +782,12 @@ class ESPPApp:
                             shape=ft.RoundedRectangleBorder(radius=8),
                         ),
                         on_click=self._on_sync_click,
+                        disabled=self.demo_mode,  # Disable sync in demo mode
                     ),
+                ], alignment=ft.MainAxisAlignment.CENTER),
+                ft.Container(height=Spacing.SM),
+                ft.Row([
+                    demo_button,
                 ], alignment=ft.MainAxisAlignment.CENTER),
             ], expand=True),
             bgcolor=Colors.BG_SURFACE,
@@ -1759,7 +1902,13 @@ class ESPPApp:
         from .screens.sell_screen import SellScreen
         
         # Always create a fresh instance to ensure sync data is loaded
-        self.sell_screen = SellScreen(flet_page=self.page, log_callback=self._log)
+        # Pass demo mode and sync data if in demo mode
+        self.sell_screen = SellScreen(
+            flet_page=self.page, 
+            log_callback=self._log,
+            demo_mode=self.demo_mode,
+            demo_sync_data=self.sync_data if self.demo_mode else None,
+        )
         
         # Update IBM price if available
         if self.ibm_price:
@@ -1966,15 +2115,22 @@ class ESPPApp:
         self.log_column.update()
 
 
-def run_gui(web: bool = False):
-    """Run the GUI application"""
+def run_gui(web: bool = False, demo: bool = False):
+    """Run the GUI application
+    
+    Args:
+        web: Run as web app in browser
+        demo: Start in demo mode with fake data
+    """
     import random
     
-    app = ESPPApp()
+    app = ESPPApp(demo_mode=demo)
     
     if web:
         port = random.randint(40000, 50000)
         print(f"Launching ESPP Tool GUI in browser...")
+        if demo:
+            print("🎭 DEMO MODE - Using fake data for demonstration")
         print(f"Open in browser: http://127.0.0.1:{port}")
         
         # Try to open browser (non-blocking)
@@ -1997,7 +2153,7 @@ def run_gui(web: bool = False):
             ft.app(target=app.main)
         except Exception:
             # Fall back to web mode if desktop fails
-            run_gui(web=True)
+            run_gui(web=True, demo=demo)
 
 
 if __name__ == "__main__":

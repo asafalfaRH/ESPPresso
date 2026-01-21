@@ -847,6 +847,10 @@ def load_purchases_from_csv(filepath: str) -> List[ESPPPurchase]:
 def cmd_gui(args, config: dict, console: ConsoleOutput) -> int:
     """Launch the GUI application."""
     web_mode = getattr(args, 'web', False)
+    demo_mode = getattr(args, 'demo', False)
+    
+    if demo_mode:
+        console.console.print("[yellow]🎭 Starting in DEMO MODE - using fake data[/yellow]")
     
     if web_mode:
         console.console.print("[cyan]Launching ESPP Tool GUI in browser...[/cyan]")
@@ -855,7 +859,7 @@ def cmd_gui(args, config: dict, console: ConsoleOutput) -> int:
     
     try:
         from .gui import run_gui
-        run_gui(web=web_mode)
+        run_gui(web=web_mode, demo=demo_mode)
         return 0
     except ImportError as e:
         console.print_error(
@@ -907,6 +911,11 @@ For more information, see README.md
         "--web", "-w",
         action="store_true",
         help="Run as web app in browser instead of desktop",
+    )
+    gui_parser.add_argument(
+        "--demo", "-d",
+        action="store_true",
+        help="Start in demo mode with fake data (for presentations)",
     )
     
     # Setup command

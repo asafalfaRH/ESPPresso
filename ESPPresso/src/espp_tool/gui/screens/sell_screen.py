@@ -228,9 +228,17 @@ class LotCheckbox(ft.Container):
 class SellScreen(ft.Container):
     """Sale Calculator screen with Israeli tax calculations"""
     
-    def __init__(self, flet_page: ft.Page, log_callback: Optional[Callable] = None):
+    def __init__(
+        self, 
+        flet_page: ft.Page, 
+        log_callback: Optional[Callable] = None,
+        demo_mode: bool = False,
+        demo_sync_data = None,
+    ):
         self.flet_page = flet_page
         self.log_callback = log_callback
+        self.demo_mode = demo_mode
+        self.demo_sync_data = demo_sync_data
         
         # State
         self.lots: List[LotCheckbox] = []
@@ -245,7 +253,13 @@ class SellScreen(ft.Container):
         
         # Load settings and sync data
         self._load_settings()
-        self._load_sync_data()
+        
+        # Use demo data if provided, otherwise load from file
+        if self.demo_mode and self.demo_sync_data:
+            self.sync_data = self.demo_sync_data
+            self._log(f"Using demo data: {len(self.sync_data.calculated_lots)} lots", "info")
+        else:
+            self._load_sync_data()
         
         # Build content
         content = self._build_content()
@@ -369,16 +383,32 @@ class SellScreen(ft.Container):
         return False
     
     def _build_header(self):
+        # Demo mode indicator
+        demo_badge = None
+        if self.demo_mode:
+            demo_badge = ft.Container(
+                content=ft.Row([
+                    ft.Text("🎭", size=12),
+                    ft.Text("DEMO", size=10, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.W_600),
+                ], spacing=4),
+                bgcolor=Colors.WARNING,
+                padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                border_radius=4,
+            )
+        
         # Use ResponsiveRow for header that wraps on small screens
         return ft.ResponsiveRow([
             ft.Container(
                 content=ft.Column([
-                    ft.Text(
-                        "💵 Sell Calculator",
-                        size=24,
-                        weight=ft.FontWeight.BOLD,
-                        color=Colors.TEXT_PRIMARY,
-                    ),
+                    ft.Row([
+                        ft.Text(
+                            "💵 Sell Calculator",
+                            size=24,
+                            weight=ft.FontWeight.BOLD,
+                            color=Colors.TEXT_PRIMARY,
+                        ),
+                        demo_badge if demo_badge else ft.Container(),
+                    ], spacing=12),
                     ft.Text(
                         "Calculate net proceeds with Israeli tax (Section 3(i))",
                         size=13,
