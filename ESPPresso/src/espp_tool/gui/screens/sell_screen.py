@@ -254,10 +254,13 @@ class SellScreen(ft.Container):
         # Load settings and sync data
         self._load_settings()
         
-        # Use demo data if provided, otherwise load from file
-        if self.demo_mode and self.demo_sync_data:
+        # Use provided sync data if available, otherwise load from file
+        if self.demo_sync_data:
             self.sync_data = self.demo_sync_data
-            self._log(f"Using demo data: {len(self.sync_data.calculated_lots)} lots", "info")
+            if self.demo_mode:
+                self._log(f"Using demo data: {len(self.sync_data.calculated_lots)} lots", "info")
+            else:
+                self._log(f"Loaded {len(self.sync_data.calculated_lots)} lots from app", "info")
         else:
             self._load_sync_data()
         

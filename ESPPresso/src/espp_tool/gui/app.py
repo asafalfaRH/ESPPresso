@@ -225,7 +225,7 @@ class ESPPApp:
             
             data_dir = Path("data")
             if data_dir.exists():
-                sync_files = list(data_dir.glob("sync_*.json"))
+                sync_files = list(data_dir.glob("equateplus_sync_*.json"))
                 if sync_files:
                     latest = sorted(sync_files)[-1]
                     self.sync_data = SyncResult.load_from_file(str(latest))
@@ -1902,12 +1902,12 @@ class ESPPApp:
         from .screens.sell_screen import SellScreen
         
         # Always create a fresh instance to ensure sync data is loaded
-        # Pass demo mode and sync data if in demo mode
+        # Pass sync data so sell screen doesn't have to reload from file
         self.sell_screen = SellScreen(
             flet_page=self.page, 
             log_callback=self._log,
             demo_mode=self.demo_mode,
-            demo_sync_data=self.sync_data if self.demo_mode else None,
+            demo_sync_data=self.sync_data,  # Always pass sync_data if available
         )
         
         # Update IBM price if available
