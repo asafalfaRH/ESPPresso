@@ -84,8 +84,14 @@ class LotCheckbox(ft.Container):
         self.on_change_callback = on_change
         self.current_price = current_price
         
-        # Extract lot info
-        self.acq_date = lot_data.get('acquisition_date', lot_data.get('date', ''))
+        # Extract lot info - convert date object to string
+        acq_date_raw = lot_data.get('acquisition_date', lot_data.get('date', ''))
+        if hasattr(acq_date_raw, 'strftime'):
+            self.acq_date = acq_date_raw.strftime("%Y-%m-%d")
+        elif acq_date_raw:
+            self.acq_date = str(acq_date_raw)
+        else:
+            self.acq_date = ''
         self.shares = float(lot_data.get('quantity', lot_data.get('shares', 0)))
         self.cost_basis = float(lot_data.get('fmv', lot_data.get('cost_basis', lot_data.get('market_price', 0))))
         self.price_paid = float(lot_data.get('purchase_price', lot_data.get('price_paid', self.cost_basis * 0.85)))
