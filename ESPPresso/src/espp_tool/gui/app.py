@@ -83,6 +83,7 @@ class ESPPApp:
         # IBKR Validation results (populated after sync if configured)
         self.ibkr_validation = {}  # date_str -> {'status': 'ok'|'wrong'|'missing', 'ibkr_cost': float, 'correct_cost': float}
         self.ibkr_validation_summary = None  # {'total': int, 'ok': int, 'wrong': int, 'missing': int}
+        self.ibkr_lots_validated = []  # List of IBKR lots with validation info (source of truth for display)
         
         # Load saved data
         self._load_calc2_data()
@@ -816,250 +817,398 @@ class ESPPApp:
         )
     
     def _build_sync_results_card(self):
-        """Build the sync results card with pagination"""
-        if self.sync_data and self.sync_data.calculated_lots:
-            total_lots = len(self.sync_data.calculated_lots)
-            page_size = 10
-            total_pages = (total_lots + page_size - 1) // page_size
+        """Build the sync results card with pagination - shows IBKR lots when available"""
+        
+        # Use IBKR lots as source of truth if available, otherwise fall back to EquatePlus
+        if self.ibkr_lots_validated:
+            return self._build_ibkr_lots_table()
+        elif self.sync_data and self.sync_data.calculated_lots:
+            return self._build_equateplus_lots_table()
+        else:
+            return ft.Container()
+    
+    def _build_ibkr_lots_table(self):
+        """Build table showing IBKR lots with validation status and deltas"""
+        total_lots = len(self.ibkr_lots_validated)
+        page_size = 10
+        total_pages = (total_lots + page_size - 1) // page_size
+        
+        # Initialize pagination state if not exists
+        if not hasattr(self, 'history_page'):
+            self.history_page = 0
+        
+        # Calculate current page items
+        start_idx = self.history_page * page_size
+        end_idx = min(start_idx + page_size, total_lots)
+        current_lots = self.ibkr_lots_validated[start_idx:end_idx]
+        
+        # Build results table - IBKR lots with delta
+        rows = []
+        for lot in current_lots:
+            date_str = lot['date_str']
+            qty = lot['quantity']
+            ibkr_cost = lot['ibkr_cost']
+            ibkr_cost_per_share = lot['ibkr_cost_per_share']
+            fmv = lot['fmv']
+            correct_cost = lot['correct_cost']
+            delta = lot['delta']
+            status = lot['status']
+            matched = lot['matched']
             
-            # Initialize pagination state if not exists
-            if not hasattr(self, 'history_page'):
-                self.history_page = 0
-            
-            # Calculate current page items
-            start_idx = self.history_page * page_size
-            end_idx = min(start_idx + page_size, total_lots)
-            current_lots = self.sync_data.calculated_lots[start_idx:end_idx]
-            
-            # Build results table
-            rows = []
-            for lot in current_lots:
-                # Format date as string (acquisition_date is a date object)
-                date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
-                qty = float(lot.quantity)
-                fmv = float(lot.fmv)
-                # Cost Basis per share = discounted price (FMV × 0.85)
-                cost_per_share = fmv * 0.85
-                # Totals
-                total_cost = qty * cost_per_share
-                total_fmv = qty * fmv
+            # Build status widget with delta
+            if status == 'ok':
+                status_widget = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=100)
+                status_widget.tooltip = "IBKR cost basis matches FMV - no action needed"
+            elif status == 'wrong':
+                delta_str = f"+${delta:.2f}" if delta > 0 else f"-${abs(delta):.2f}"
+                delta_color = Colors.ERROR if delta > 0 else Colors.WARNING
+                correct_value = f"{correct_cost:.2f}"
                 
-                # IBKR validation status with tooltips
-                status_text = ft.Text("—", size=10, color=Colors.TEXT_TERTIARY, width=90)
-                status_text.tooltip = "Not validated yet"
-                ibkr_status_widget = status_text
+                def make_copy_handler(value):
+                    def handler(e):
+                        self.page.clipboard = value
+                        self._log(f"📋 Copied ${value} to clipboard", "success")
+                    return handler
                 
-                if date_str in self.ibkr_validation:
-                    validation = self.ibkr_validation[date_str]
-                    status = validation['status']
-                    
-                    if status == 'ok':
-                        ok_text = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=90)
-                        ok_text.tooltip = "IBKR cost basis matches FMV - no action needed"
-                        ibkr_status_widget = ok_text
-                    elif status == 'wrong':
-                        # Create copy button for wrong values
-                        correct_value = f"{validation['correct_cost']:.2f}"
-                        ibkr_value = f"{validation['ibkr_cost']:.2f}"
-                        
-                        def make_copy_handler(value):
-                            def handler(e):
-                                self.page.set_clipboard(value)
-                                self._log(f"📋 Copied ${value} to clipboard", "success")
-                            return handler
-                        
-                        wrong_row = ft.Row([
-                            ft.Text("❌", size=10),
-                            ft.TextButton(
-                                content=ft.Text(f"Copy ${correct_value}", size=9),
-                                on_click=make_copy_handler(correct_value),
-                                style=ft.ButtonStyle(padding=2),
-                            ),
-                        ], spacing=2, width=90)
-                        wrong_row.tooltip = f"Wrong cost basis!\nIBKR shows: ${ibkr_value}\nShould be: ${correct_value}\nClick to copy correct value"
-                        ibkr_status_widget = wrong_row
-                    elif status == 'missing':
-                        # Create copy button for missing lots
-                        correct_value = f"{validation['correct_cost']:.2f}"
-                        
-                        def make_copy_handler(value):
-                            def handler(e):
-                                self.page.set_clipboard(value)
-                                self._log(f"📋 Copied ${value} to clipboard", "success")
-                            return handler
-                        
-                        missing_row = ft.Row([
-                            ft.Text("⚠️", size=10),
-                            ft.TextButton(
-                                content=ft.Text(f"Copy ${correct_value}", size=9),
-                                on_click=make_copy_handler(correct_value),
-                                style=ft.ButtonStyle(padding=2),
-                            ),
-                        ], spacing=2, width=90)
-                        missing_row.tooltip = f"Lot not found in IBKR!\nYou may need to add this transfer.\nCorrect cost basis: ${correct_value}\nClick to copy value"
-                        ibkr_status_widget = missing_row
-                    elif status == 'needs_entry':
-                        # Show copy button for cost basis entry
-                        correct_value = f"{validation['correct_cost']:.2f}"
-                        qty = validation.get('quantity', 0)
-                        fmv = validation.get('fmv', 0)
-                        
-                        def make_copy_handler(value):
-                            def handler(e):
-                                self.page.set_clipboard(value)
-                                self._log(f"📋 Copied ${value} to clipboard", "success")
-                            return handler
-                        
-                        entry_row = ft.Row([
-                            ft.Text("📝", size=10),
-                            ft.TextButton(
-                                content=ft.Text(f"${correct_value}", size=9, color=Colors.TEXT_PRIMARY),
-                                on_click=make_copy_handler(correct_value),
-                                style=ft.ButtonStyle(padding=2),
-                            ),
-                        ], spacing=2, width=90)
-                        entry_row.tooltip = f"Enter this cost basis in IBKR:\nTotal: ${correct_value}\nQty: {qty:.5f} × FMV: ${fmv:.2f}\nClick to copy"
-                        ibkr_status_widget = entry_row
-                
-                rows.append(
-                    ft.Container(
-                        content=ft.Row([
-                            ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=80),
-                            ft.Text(f"{qty:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=50),
-                            ft.Text(f"${cost_per_share:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
-                            ft.Text(f"${fmv:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
-                            ft.Text(f"${total_fmv:.2f}", size=11, color=Colors.SUCCESS, width=75),
-                            ibkr_status_widget,
-                        ]),
-                        padding=ft.padding.symmetric(vertical=6, horizontal=10),
-                        border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
-                    )
-                )
+                status_widget = ft.Row([
+                    ft.Text("❌", size=10),
+                    ft.Text(delta_str, size=9, color=delta_color, weight=ft.FontWeight.BOLD),
+                    ft.TextButton(
+                        content=ft.Text("📋", size=9),
+                        on_click=make_copy_handler(correct_value),
+                        style=ft.ButtonStyle(padding=2),
+                    ),
+                ], spacing=2, width=100)
+                status_widget.tooltip = f"Wrong cost basis!\nIBKR: ${ibkr_cost:.2f}\nCorrect: ${correct_cost:.2f}\nDelta: {delta_str}\nClick 📋 to copy correct value"
+            else:  # no_fmv - non-ESPP shares
+                status_widget = ft.Text("— N/A", size=10, color=Colors.TEXT_TERTIARY, width=100)
+                status_widget.tooltip = "No EquatePlus FMV for this date\n(Likely non-ESPP: direct purchase, DRIP, or older lot)"
             
-            # Pagination controls
-            def on_prev(e):
-                if self.history_page > 0:
-                    self.history_page -= 1
-                    self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                    self.page.update()
+            # Show FMV and correct cost only if matched
+            fmv_text = f"${fmv:.2f}" if fmv else "—"
+            correct_text = f"${correct_cost:.2f}" if correct_cost else "—"
+            fmv_color = Colors.TEXT_SECONDARY if matched else Colors.TEXT_TERTIARY
             
-            def on_next(e):
-                if self.history_page < total_pages - 1:
-                    self.history_page += 1
-                    self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                    self.page.update()
-            
-            pagination = ft.Row([
-                ft.TextButton(
-                    "◀ Prev",
-                    disabled=self.history_page == 0,
-                    on_click=on_prev,
-                ),
-                ft.Text(
-                    f"Page {self.history_page + 1} of {total_pages}",
-                    size=12,
-                    color=Colors.TEXT_SECONDARY,
-                ),
-                ft.TextButton(
-                    "Next ▶",
-                    disabled=self.history_page >= total_pages - 1,
-                    on_click=on_next,
-                ),
-            ], alignment=ft.MainAxisAlignment.CENTER)
-            
-            # Build IBKR validation summary banner
-            ibkr_banner = None
-            if self.ibkr_validation_summary:
-                summary = self.ibkr_validation_summary
-                if summary['wrong'] == 0 and summary['missing'] == 0:
-                    ibkr_banner = ft.Container(
-                        content=ft.Row([
-                            ft.Text("✅", size=16),
-                            ft.Text(f"IBKR Validation: All {summary['total']} lots have correct FMV cost basis", 
-                                   size=12, color=Colors.SUCCESS),
-                        ], spacing=8),
-                        bgcolor=Colors.BG_ELEVATED,
-                        border_radius=8,
-                        padding=ft.padding.all(12),
-                        border=ft.border.all(1, Colors.SUCCESS),
-                    )
-                else:
-                    ibkr_banner = ft.Container(
-                        content=ft.Row([
-                            ft.Text("📊", size=16),
-                            ft.Text(f"IBKR Validation: {summary['ok']}/{summary['total']} correct", 
-                                   size=12, color=Colors.TEXT_PRIMARY),
-                            ft.Text(f"• {summary['wrong']} wrong", size=12, color=Colors.ERROR) if summary['wrong'] > 0 else ft.Container(),
-                            ft.Text(f"• {summary['missing']} not in IBKR", size=12, color=Colors.WARNING) if summary['missing'] > 0 else ft.Container(),
-                        ], spacing=8),
-                        bgcolor=Colors.BG_ELEVATED,
-                        border_radius=8,
-                        padding=ft.padding.all(12),
-                        border=ft.border.all(1, Colors.WARNING),
-                    )
-            elif self._is_ibkr_configured() and self.sync_data:
-                # Show "validating" state
-                ibkr_banner = ft.Container(
-                    content=ft.Row([
-                        ft.Text("🔄", size=16),
-                        ft.Text("Validating IBKR cost basis...", size=12, color=Colors.TEXT_SECONDARY),
-                    ], spacing=8),
-                    bgcolor=Colors.BG_ELEVATED,
-                    border_radius=8,
-                    padding=ft.padding.all(12),
-                )
-            elif not self._is_ibkr_configured() and self.sync_data:
-                # Show configure message
-                ibkr_banner = ft.Container(
-                    content=ft.Row([
-                        ft.Text("💡", size=16),
-                        ft.Text("Configure IBKR in Settings to auto-validate cost basis", 
-                               size=12, color=Colors.TEXT_SECONDARY),
-                    ], spacing=8),
-                    bgcolor=Colors.BG_ELEVATED,
-                    border_radius=8,
-                    padding=ft.padding.all(12),
-                )
-            
-            content = ft.Column([
-                # IBKR Validation banner
-                ibkr_banner if ibkr_banner else ft.Container(),
-                ft.Container(height=Spacing.SM) if ibkr_banner else ft.Container(),
-                # Table header
+            rows.append(
                 ft.Container(
                     content=ft.Row([
-                        ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=80),
-                        ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=50),
-                        ft.Text("Cost/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
-                        ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
-                        ft.Text("FMV Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
-                        ft.Text("IBKR Status", size=10, color=Colors.TEXT_TERTIARY, width=90),
+                        ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=85),
+                        ft.Text(f"{qty:.4f}", size=11, color=Colors.TEXT_SECONDARY, width=55),
+                        ft.Text(f"${ibkr_cost:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=75),
+                        ft.Text(fmv_text, size=11, color=fmv_color, width=65),
+                        ft.Text(correct_text, size=11, color=Colors.SUCCESS if matched else Colors.TEXT_TERTIARY, width=75),
+                        status_widget,
                     ]),
                     padding=ft.padding.symmetric(vertical=6, horizontal=10),
-                    bgcolor=Colors.BG_ELEVATED,
-                ),
-                # Table rows
-                *rows,
-                ft.Container(height=Spacing.SM),
-                # Pagination
-                pagination,
-                ft.Text(
-                    f"Showing {start_idx + 1}-{end_idx} of {total_lots} lots", 
-                    size=11, 
-                    color=Colors.TEXT_TERTIARY,
-                    text_align=ft.TextAlign.CENTER,
-                ),
-            ], scroll=ft.ScrollMode.AUTO)
-        else:
-            content = ft.Container(
-                content=ft.Column([
-                    ft.Text("📥", size=48),
-                    ft.Container(height=Spacing.MD),
-                    ft.Text("No data yet", size=18, color=Colors.TEXT_SECONDARY),
-                    ft.Text("Click 'Start Sync' to extract your ESPP history", size=13, color=Colors.TEXT_TERTIARY),
-                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                expand=True,
+                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+                    bgcolor=Colors.BG_SURFACE if matched else Colors.BG_DARK,
+                )
             )
+        
+        # Pagination controls
+        def on_prev(e):
+            if self.history_page > 0:
+                self.history_page -= 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        def on_next(e):
+            if self.history_page < total_pages - 1:
+                self.history_page += 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        pagination = ft.Row([
+            ft.TextButton("◀ Prev", disabled=self.history_page == 0, on_click=on_prev),
+            ft.Text(f"Page {self.history_page + 1} of {total_pages}", size=12, color=Colors.TEXT_SECONDARY),
+            ft.TextButton("Next ▶", disabled=self.history_page >= total_pages - 1, on_click=on_next),
+        ], alignment=ft.MainAxisAlignment.CENTER)
+        
+        # Summary banner
+        ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
+        wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
+        no_fmv_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'no_fmv')
+        total_delta = sum(lot['delta'] for lot in self.ibkr_lots_validated if lot['delta'] is not None)
+        
+        if wrong_count > 0:
+            delta_str = f"+${total_delta:.2f}" if total_delta > 0 else f"-${abs(total_delta):.2f}"
+            banner = ft.Container(
+                content=ft.Row([
+                    ft.Text("❌", size=16),
+                    ft.Text(f"IBKR Validation: {wrong_count} lots need correction", size=12, color=Colors.ERROR),
+                    ft.Text(f"• Total Delta: {delta_str}", size=12, color=Colors.ERROR, weight=ft.FontWeight.BOLD),
+                    ft.Text(f"• {ok_count} OK", size=12, color=Colors.SUCCESS) if ok_count > 0 else ft.Container(),
+                ], spacing=8),
+                bgcolor=Colors.BG_ELEVATED,
+                border_radius=8,
+                padding=ft.padding.all(12),
+                border=ft.border.all(1, Colors.ERROR),
+            )
+        elif ok_count > 0:
+            banner = ft.Container(
+                content=ft.Row([
+                    ft.Text("✅", size=16),
+                    ft.Text(f"IBKR Validation: All {ok_count} matched lots have correct cost basis!", size=12, color=Colors.SUCCESS),
+                    ft.Text(f"• {no_fmv_count} non-ESPP lots", size=12, color=Colors.TEXT_TERTIARY) if no_fmv_count > 0 else ft.Container(),
+                ], spacing=8),
+                bgcolor=Colors.BG_ELEVATED,
+                border_radius=8,
+                padding=ft.padding.all(12),
+                border=ft.border.all(1, Colors.SUCCESS),
+            )
+        else:
+            banner = ft.Container()
+        
+        # Table header for IBKR lots
+        header = ft.Container(
+            content=ft.Row([
+                ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=85),
+                ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=55),
+                ft.Text("IBKR Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                ft.Text("Correct", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                ft.Text("Status", size=10, color=Colors.TEXT_TERTIARY, width=100),
+            ]),
+            padding=ft.padding.symmetric(vertical=8, horizontal=10),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=ft.border_radius.only(top_left=8, top_right=8),
+        )
+        
+        return ft.Container(
+            content=ft.Column([
+                banner,
+                ft.Container(height=Spacing.SM) if banner.content else ft.Container(),
+                ft.Text("IBKR Lots (Source of Truth)", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(height=Spacing.XS),
+                header,
+                ft.Column(rows, spacing=0),
+                ft.Container(height=Spacing.SM),
+                pagination,
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            border_radius=12,
+            padding=Spacing.MD,
+            border=ft.border.all(1, Colors.BORDER),
+        )
+    
+    def _build_equateplus_lots_table(self):
+        """Build table showing EquatePlus lots (fallback when no IBKR data)"""
+        total_lots = len(self.sync_data.calculated_lots)
+        page_size = 10
+        total_pages = (total_lots + page_size - 1) // page_size
+        
+        # Initialize pagination state if not exists
+        if not hasattr(self, 'history_page'):
+            self.history_page = 0
+        
+        # Calculate current page items
+        start_idx = self.history_page * page_size
+        end_idx = min(start_idx + page_size, total_lots)
+        current_lots = self.sync_data.calculated_lots[start_idx:end_idx]
+        
+        # Build results table
+        rows = []
+        for lot in current_lots:
+            # Format date as string (acquisition_date is a date object)
+            date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+            qty = float(lot.quantity)
+            fmv = float(lot.fmv)
+            # Cost Basis per share = discounted price (FMV × 0.85)
+            cost_per_share = fmv * 0.85
+            # Totals
+            total_cost = qty * cost_per_share
+            total_fmv = qty * fmv
+            
+            # IBKR validation status with tooltips
+            status_text = ft.Text("—", size=10, color=Colors.TEXT_TERTIARY, width=90)
+            status_text.tooltip = "Not validated yet"
+            ibkr_status_widget = status_text
+            
+            if date_str in self.ibkr_validation:
+                validation = self.ibkr_validation[date_str]
+                status = validation['status']
+                
+                if status == 'ok':
+                    ok_text = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=90)
+                    ok_text.tooltip = "IBKR cost basis matches FMV - no action needed"
+                    ibkr_status_widget = ok_text
+                elif status == 'wrong':
+                    # Create copy button for wrong values with delta
+                    correct_value = f"{validation['correct_cost']:.2f}"
+                    ibkr_value = f"{validation['ibkr_cost']:.2f}"
+                    delta = validation.get('delta', 0)
+                    delta_str = f"+${delta:.2f}" if delta > 0 else f"-${abs(delta):.2f}"
+                    delta_color = Colors.ERROR if delta > 0 else Colors.WARNING
+                    
+                    def make_copy_handler(value):
+                        def handler(e):
+                            self.page.clipboard = value
+                            self._log(f"📋 Copied ${value} to clipboard", "success")
+                        return handler
+                    
+                    wrong_row = ft.Row([
+                        ft.Text("❌", size=10),
+                        ft.Text(delta_str, size=9, color=delta_color, weight=ft.FontWeight.BOLD),
+                        ft.TextButton(
+                            content=ft.Text(f"📋", size=9),
+                            on_click=make_copy_handler(correct_value),
+                            style=ft.ButtonStyle(padding=2),
+                        ),
+                    ], spacing=2, width=110)
+                    wrong_row.tooltip = f"Wrong cost basis! Delta: {delta_str}\nIBKR shows: ${ibkr_value}\nShould be: ${correct_value}\nClick 📋 to copy correct value"
+                    ibkr_status_widget = wrong_row
+                elif status == 'needs_entry':
+                    # Show copy button for cost basis entry
+                    correct_value = f"{validation['correct_cost']:.2f}"
+                    qty_val = validation.get('quantity', 0)
+                    fmv_val = validation.get('fmv', 0)
+                    
+                    def make_copy_handler(value):
+                        def handler(e):
+                            self.page.clipboard = value
+                            self._log(f"📋 Copied ${value} to clipboard", "success")
+                        return handler
+                    
+                    entry_row = ft.Row([
+                        ft.Text("📝", size=10),
+                        ft.TextButton(
+                            content=ft.Text(f"${correct_value}", size=9, color=Colors.TEXT_PRIMARY),
+                            on_click=make_copy_handler(correct_value),
+                            style=ft.ButtonStyle(padding=2),
+                        ),
+                    ], spacing=2, width=90)
+                    entry_row.tooltip = f"Enter this cost basis in IBKR:\nTotal: ${correct_value}\nQty: {qty_val:.5f} × FMV: ${fmv_val:.2f}\nClick to copy"
+                    ibkr_status_widget = entry_row
+            
+            rows.append(
+                ft.Container(
+                    content=ft.Row([
+                        ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=80),
+                        ft.Text(f"{qty:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=50),
+                        ft.Text(f"${cost_per_share:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
+                        ft.Text(f"${fmv:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=65),
+                        ft.Text(f"${total_fmv:.2f}", size=11, color=Colors.SUCCESS, width=75),
+                        ibkr_status_widget,
+                    ]),
+                    padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+                )
+            )
+        
+        # Pagination controls
+        def on_prev(e):
+            if self.history_page > 0:
+                self.history_page -= 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        def on_next(e):
+            if self.history_page < total_pages - 1:
+                self.history_page += 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        pagination = ft.Row([
+            ft.TextButton(
+                "◀ Prev",
+                disabled=self.history_page == 0,
+                on_click=on_prev,
+            ),
+            ft.Text(
+                f"Page {self.history_page + 1} of {total_pages}",
+                size=12,
+                color=Colors.TEXT_SECONDARY,
+            ),
+            ft.TextButton(
+                "Next ▶",
+                disabled=self.history_page >= total_pages - 1,
+                on_click=on_next,
+            ),
+        ], alignment=ft.MainAxisAlignment.CENTER)
+        
+        # Build IBKR validation summary banner
+        ibkr_banner = None
+        if self.ibkr_validation_summary:
+            summary = self.ibkr_validation_summary
+            if summary['wrong'] == 0 and summary.get('missing', 0) == 0:
+                ibkr_banner = ft.Container(
+                    content=ft.Row([
+                        ft.Text("✅", size=16),
+                        ft.Text(f"IBKR Validation: All {summary['total']} lots have correct FMV cost basis", 
+                               size=12, color=Colors.SUCCESS),
+                    ], spacing=8),
+                    bgcolor=Colors.BG_ELEVATED,
+                    border_radius=8,
+                    padding=ft.padding.all(12),
+                    border=ft.border.all(1, Colors.SUCCESS),
+                )
+            else:
+                ibkr_banner = ft.Container(
+                    content=ft.Row([
+                        ft.Text("📊", size=16),
+                        ft.Text(f"IBKR Validation: {summary['ok']}/{summary['total']} correct", 
+                               size=12, color=Colors.TEXT_PRIMARY),
+                        ft.Text(f"• {summary['wrong']} wrong", size=12, color=Colors.ERROR) if summary['wrong'] > 0 else ft.Container(),
+                        ft.Text(f"• {summary.get('missing', 0)} not in IBKR", size=12, color=Colors.WARNING) if summary.get('missing', 0) > 0 else ft.Container(),
+                    ], spacing=8),
+                    bgcolor=Colors.BG_ELEVATED,
+                    border_radius=8,
+                    padding=ft.padding.all(12),
+                    border=ft.border.all(1, Colors.WARNING),
+                )
+        elif self._is_ibkr_configured() and self.sync_data:
+            # Show "validating" state
+            ibkr_banner = ft.Container(
+                content=ft.Row([
+                    ft.Text("🔄", size=16),
+                    ft.Text("Validating IBKR cost basis...", size=12, color=Colors.TEXT_SECONDARY),
+                ], spacing=8),
+                bgcolor=Colors.BG_ELEVATED,
+                border_radius=8,
+                padding=ft.padding.all(12),
+            )
+        elif not self._is_ibkr_configured() and self.sync_data:
+            # Show configure message
+            ibkr_banner = ft.Container(
+                content=ft.Row([
+                    ft.Text("💡", size=16),
+                    ft.Text("Configure IBKR in Settings to auto-validate cost basis", 
+                           size=12, color=Colors.TEXT_SECONDARY),
+                ], spacing=8),
+                bgcolor=Colors.BG_ELEVATED,
+                border_radius=8,
+                padding=ft.padding.all(12),
+            )
+        
+        content = ft.Column([
+            # IBKR Validation banner
+            ibkr_banner if ibkr_banner else ft.Container(),
+            ft.Container(height=Spacing.SM) if ibkr_banner else ft.Container(),
+            # Table header
+            ft.Container(
+                content=ft.Row([
+                    ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=80),
+                    ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=50),
+                    ft.Text("Cost/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                    ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                    ft.Text("FMV Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                    ft.Text("IBKR Status", size=10, color=Colors.TEXT_TERTIARY, width=90),
+                ]),
+                padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                bgcolor=Colors.BG_ELEVATED,
+            ),
+            # Table rows
+            *rows,
+            ft.Container(height=Spacing.SM),
+            # Pagination
+            pagination,
+            ft.Text(
+                f"Showing {start_idx + 1}-{end_idx} of {total_lots} lots", 
+                size=11, 
+                color=Colors.TEXT_TERTIARY,
+                text_align=ft.TextAlign.CENTER,
+            ),
+        ], scroll=ft.ScrollMode.AUTO)
         
         return ft.Container(
             content=ft.Column([
@@ -1553,7 +1702,7 @@ class ESPPApp:
             except Exception as save_ex:
                 self._log(f"   Could not save XML: {save_ex}", "warning")
             
-            # Parse IBKR lots
+            # Parse IBKR lots (OpenPositions)
             ibkr_lots = client.parse_lots(xml_content, symbol="IBM")
             self._log(f"   Found {len(ibkr_lots)} IBM lots in Flex report", "info")
             
@@ -1568,72 +1717,151 @@ class ESPPApp:
                 else:
                     self._log(f"   ⚠️ {warning}", "warning")
             
-            # Sum up IBKR transfers by date
-            ibkr_transfer_totals = {}
-            total_ibkr_shares = Decimal('0')
-            for t in ibkr_transfers:
-                date_str = t.transfer_date.strftime("%Y-%m-%d")
-                if date_str not in ibkr_transfer_totals:
-                    ibkr_transfer_totals[date_str] = Decimal('0')
-                ibkr_transfer_totals[date_str] += t.quantity
-                total_ibkr_shares += t.quantity
-            
-            # Sum up EquatePlus lots
-            total_eq_shares = sum(Decimal(str(lot.quantity)) for lot in self.sync_data.calculated_lots)
-            
-            self._log(f"📊 IBKR: {len(ibkr_transfers)} transfers, {total_ibkr_shares:.4f} total IBM shares", "info")
-            self._log(f"📊 EquatePlus: {len(self.sync_data.calculated_lots)} lots, {total_eq_shares:.5f} total shares", "info")
-            
-            # Check if totals match
-            share_diff = abs(float(total_ibkr_shares) - float(total_eq_shares))
-            if share_diff < 0.01:
-                self._log(f"✅ Share totals match! ({total_ibkr_shares:.4f} ≈ {total_eq_shares:.5f})", "success")
-            else:
-                self._log(f"⚠️ Share totals differ by {share_diff:.4f}", "warning")
-            
-            # Check if cost basis data is available in IBKR
-            has_cost_basis = any(t.position_amount and t.position_amount > 0 for t in ibkr_transfers)
-            
-            if not has_cost_basis:
-                self._log("", "info")
-                self._log("⚠️ IBKR has NO cost basis data for transfers!", "warning")
-                self._log("   The transfers show positionAmount='' (empty)", "warning")
-                self._log("   You need to enter cost basis manually in IBKR:", "info")
-                self._log("   → Portfolio → Positions → Right-click IBM → Cost Basis", "info")
-                self._log("", "info")
-            
-            # Since we can't match by acquisition date (IBKR only has transfer dates),
-            # we'll mark all lots as "needs_entry" and show the correct FMV values
-            ok_count = 0
-            needs_entry_count = 0
-            
+            # Build FMV lookup from EquatePlus (acquisition_date -> FMV per share)
+            # Key by YYYYMM (month) since IBKR dates may differ slightly
+            fmv_lookup = {}  # YYYYMM -> {'fmv': Decimal, 'quantity': Decimal}
             for lot in self.sync_data.calculated_lots:
-                date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
-                correct_cost = float(lot.quantity) * float(lot.fmv)
+                acq_date = lot.acquisition_date
+                # Store by YYYYMM for month-based matching (ESPP purchases are monthly)
+                month_key = acq_date.strftime("%Y%m") if hasattr(acq_date, 'strftime') else str(acq_date)[:7].replace('-', '')
+                fmv_lookup[month_key] = {'fmv': Decimal(str(lot.fmv)), 'quantity': Decimal(str(lot.quantity)), 'date': acq_date}
+            
+            self._log(f"   Built FMV lookup with {len(fmv_lookup)} months from EquatePlus", "info")
+            
+            # Sum up EquatePlus totals
+            total_eq_shares = sum(Decimal(str(lot.quantity)) for lot in self.sync_data.calculated_lots)
+            total_eq_fmv_cost = sum(Decimal(str(lot.quantity)) * Decimal(str(lot.fmv)) for lot in self.sync_data.calculated_lots)
+            
+            # Process each IBKR lot - this is the SOURCE OF TRUTH for display
+            # For each IBKR lot, look up the correct FMV from EquatePlus
+            self.ibkr_lots_validated = []  # Clear and rebuild
+            total_ibkr_shares = Decimal('0')
+            total_ibkr_cost = Decimal('0')
+            total_correct_cost = Decimal('0')
+            total_delta = Decimal('0')
+            matched_count = 0
+            unmatched_count = 0
+            
+            for ibkr_lot in ibkr_lots:
+                total_ibkr_shares += ibkr_lot.quantity
+                total_ibkr_cost += ibkr_lot.cost_basis
                 
-                # Mark as needs_entry (user needs to verify/enter in IBKR)
-                self.ibkr_validation[date_str] = {
-                    'status': 'needs_entry',
-                    'ibkr_cost': 0,
-                    'correct_cost': correct_cost,
-                    'quantity': float(lot.quantity),
-                    'fmv': float(lot.fmv),
-                }
-                needs_entry_count += 1
+                # Try to find matching FMV by month
+                acq_date = ibkr_lot.acquisition_date
+                month_key = acq_date.strftime("%Y%m") if hasattr(acq_date, 'strftime') else str(acq_date)[:7].replace('-', '')
+                date_str = acq_date.strftime("%Y-%m-%d") if hasattr(acq_date, 'strftime') else str(acq_date)
+                
+                fmv_info = fmv_lookup.get(month_key)
+                
+                if fmv_info:
+                    # Found matching FMV - calculate correct cost
+                    correct_cost = ibkr_lot.quantity * fmv_info['fmv']
+                    delta = float(ibkr_lot.cost_basis) - float(correct_cost)
+                    total_correct_cost += correct_cost
+                    total_delta += Decimal(str(delta))
+                    matched_count += 1
+                    
+                    # Determine status
+                    if abs(delta) < 1.0:
+                        status = 'ok'
+                    else:
+                        status = 'wrong'
+                    
+                    self.ibkr_lots_validated.append({
+                        'date': acq_date,
+                        'date_str': date_str,
+                        'quantity': float(ibkr_lot.quantity),
+                        'ibkr_cost': float(ibkr_lot.cost_basis),
+                        'ibkr_cost_per_share': float(ibkr_lot.cost_per_share),
+                        'fmv': float(fmv_info['fmv']),
+                        'correct_cost': float(correct_cost),
+                        'delta': delta,
+                        'status': status,
+                        'matched': True,
+                    })
+                else:
+                    # No matching FMV - likely non-ESPP shares (DRIP, direct purchase, older)
+                    unmatched_count += 1
+                    self.ibkr_lots_validated.append({
+                        'date': acq_date,
+                        'date_str': date_str,
+                        'quantity': float(ibkr_lot.quantity),
+                        'ibkr_cost': float(ibkr_lot.cost_basis),
+                        'ibkr_cost_per_share': float(ibkr_lot.cost_per_share),
+                        'fmv': None,  # No FMV available
+                        'correct_cost': None,
+                        'delta': None,
+                        'status': 'no_fmv',
+                        'matched': False,
+                    })
+            
+            # Sort by date descending (newest first)
+            self.ibkr_lots_validated.sort(key=lambda x: x['date'], reverse=True)
+            
+            self._log(f"📊 IBKR: {total_ibkr_shares:.4f} shares, ${total_ibkr_cost:.2f} total cost basis", "info")
+            self._log(f"📊 EquatePlus: {total_eq_shares:.5f} shares, ${total_eq_fmv_cost:.2f} expected FMV cost", "info")
+            self._log(f"📊 Matched {matched_count} IBKR lots to EquatePlus FMV", "info")
+            
+            if unmatched_count > 0:
+                self._log(f"ℹ️ {unmatched_count} IBKR lots have no matching EquatePlus FMV (non-ESPP shares)", "warning")
+            
+            # Count statuses
+            ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
+            wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
+            
+            self._log("", "info")
+            if wrong_count > 0:
+                self._log(f"❌ COST BASIS ISSUES FOUND in {wrong_count} lots!", "error")
+                self._log(f"   Total delta: ${float(total_delta):.2f}", "error")
+                if total_delta > 0:
+                    self._log(f"   ⚠️ IBKR cost is ${float(total_delta):.2f} HIGHER than FMV - you're OVERPAYING taxes!", "warning")
+                else:
+                    self._log(f"   ⚠️ IBKR cost is ${abs(float(total_delta)):.2f} LOWER than FMV - potential tax issue", "warning")
+            elif ok_count > 0:
+                self._log(f"✅ All {ok_count} matched lots have correct cost basis!", "success")
+            
+            # Also populate ibkr_validation dict for backward compatibility with existing UI
+            self.ibkr_validation = {}
+            for lot in self.ibkr_lots_validated:
+                if lot['matched']:
+                    self.ibkr_validation[lot['date_str']] = {
+                        'status': lot['status'],
+                        'ibkr_cost': lot['ibkr_cost'],
+                        'correct_cost': lot['correct_cost'],
+                        'quantity': lot['quantity'],
+                        'fmv': lot['fmv'],
+                        'delta': lot['delta'],
+                    }
+            
+            needs_entry_count = 0  # Not applicable in new model
             
             # Store summary
+            cost_diff = float(total_eq_fmv_cost) - float(total_ibkr_cost)
+            cost_diff_pct = (cost_diff / float(total_eq_fmv_cost) * 100) if total_eq_fmv_cost > 0 else 0
+            
             self.ibkr_validation_summary = {
-                'total': needs_entry_count,
-                'ok': 0,
-                'wrong': 0,
+                'total': len(self.sync_data.calculated_lots),
+                'ok': ok_count,
+                'wrong': wrong_count,
                 'missing': 0,
                 'needs_entry': needs_entry_count,
                 'ibkr_total_shares': float(total_ibkr_shares),
+                'ibkr_total_cost': float(total_ibkr_cost),
                 'eq_total_shares': float(total_eq_shares),
+                'eq_total_fmv_cost': float(total_eq_fmv_cost),
+                'cost_difference': cost_diff,
+                'cost_difference_pct': cost_diff_pct,
+                'total_delta': float(total_delta),
+                'matched_lots': len(matched_lots),
+                'unmatched_lots': len(unmatched_lots),
             }
             
-            self._log(f"📋 {needs_entry_count} lots need cost basis entry in IBKR", "info")
-            self._log("   Click 'Copy' button next to each lot to copy the correct FMV value", "info")
+            if wrong_count > 0:
+                self._log(f"📋 {wrong_count} lots have WRONG cost basis - click to see delta and copy correct FMV", "warning")
+            elif needs_entry_count > 0:
+                self._log(f"📋 {needs_entry_count} lots need cost basis verification in IBKR", "info")
+            elif ok_count > 0:
+                self._log(f"✅ All {ok_count} lots have correct cost basis!", "success")
             
         except Exception as ex:
             self._log(f"⚠️ IBKR validation error: {ex}", "warning")

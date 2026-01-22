@@ -45,33 +45,36 @@ class FlexLot:
         date_str = None
         for date_field in ['dateAcquired', 'openDateTime', 'acquiredDate', 'acquisitionDate', 'openDate', 'reportDate']:
             date_str = element.get(date_field)
-            if date_str:
+            if date_str and date_str.strip():  # Check for non-empty string
                 break
+            date_str = None  # Reset if empty
         
-        if not date_str:
-            raise ValueError(f"No date field found in element. Available: {list(element.attrib.keys())}")
-        
-        # Parse date - handle different formats
+        # Parse date - handle different formats, or use today if no date available
         acq_date = None
-        for fmt in ['%Y%m%d', '%Y-%m-%d', '%Y%m%d;%H%M%S', '%Y-%m-%d %H:%M:%S']:
-            try:
-                # Take only date part if datetime
-                acq_date = datetime.strptime(date_str.split(';')[0].split(' ')[0], fmt.split(';')[0].split(' ')[0]).date()
-                break
-            except ValueError:
-                continue
+        if date_str:
+            for fmt in ['%Y%m%d', '%Y-%m-%d', '%Y%m%d;%H%M%S', '%Y-%m-%d %H:%M:%S']:
+                try:
+                    # Take only date part if datetime
+                    acq_date = datetime.strptime(date_str.split(';')[0].split(' ')[0], fmt.split(';')[0].split(' ')[0]).date()
+                    break
+                except ValueError:
+                    continue
         
+        # If no date found/parsed, use today (for OpenPositions which may not have dates)
         if not acq_date:
-            raise ValueError(f"Could not parse date: {date_str}")
+            acq_date = date.today()
         
         # Try multiple field names for cost basis
         cost_basis = Decimal(element.get('costBasis') or element.get('costBasisMoney') or '0')
         cost_per_share = Decimal(element.get('costBasisPerShare') or element.get('costBasisPrice') or '0')
         
+        # Also try 'position' field for quantity (used in OpenPositions)
+        quantity_str = element.get('quantity') or element.get('position') or '0'
+        
         return cls(
             symbol=element.get('symbol', ''),
             acquisition_date=acq_date,
-            quantity=Decimal(element.get('quantity', '0')),
+            quantity=Decimal(quantity_str),
             cost_basis=cost_basis,
             cost_per_share=cost_per_share,
             currency=element.get('currency', 'USD'),
