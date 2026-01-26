@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from decimal import Decimal
 from typing import List, Dict, Optional, Any
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -82,6 +82,29 @@ class FlexLot:
 
 
 @dataclass
+class FlexTransferLot:
+    """Represents an individual lot within a transfer from IBKR Flex report."""
+    symbol: str
+    transfer_date: date
+    quantity: Decimal
+    
+    @classmethod
+    def from_xml(cls, element: ET.Element) -> 'FlexTransferLot':
+        """Parse from TransferLot XML element."""
+        quantity = Decimal(element.get('quantity', '0'))
+        transfer_date_str = element.get('date', '')
+        
+        # Parse transfer date
+        transfer_date = datetime.strptime(transfer_date_str, '%Y%m%d').date() if transfer_date_str else date.today()
+        
+        return cls(
+            symbol=element.get('symbol', ''),
+            transfer_date=transfer_date,
+            quantity=abs(quantity),
+        )
+
+
+@dataclass
 class FlexTransfer:
     """Represents a position transfer from IBKR Flex report."""
     symbol: str
@@ -93,6 +116,7 @@ class FlexTransfer:
     direction: str  # IN or OUT
     isin: str = ""
     
+    lots: 'List[FlexTransferLot]' = field(default_factory=list)  # Individual lots within this transfer
     @classmethod
     def from_xml(cls, element: ET.Element) -> 'FlexTransfer':
         """Parse from Transfer XML element."""
@@ -113,6 +137,7 @@ class FlexTransfer:
             description=element.get('description', ''),
             direction=element.get('direction', ''),
             isin=element.get('isin', ''),
+            lots=[],
         )
 
 
@@ -393,6 +418,77 @@ class IBKRFlexClient:
         transfers.sort(key=lambda t: t.transfer_date)
         
         return transfers
+    def parse_transfers_with_lots(self, xml_content: str, symbol: str = "IBM", direction: str = "IN") -> List[FlexTransfer]:
+        """
+        Parse transfers from Flex report XML, including individual lots.
+        
+        This method parses both Transfer (summary) and TransferLot (individual lots) elements,
+        grouping lots under their parent transfer by date.
+        
+        Args:
+            xml_content: XML report content
+            symbol: Stock symbol to filter (default IBM)
+            direction: Transfer direction to filter (IN or OUT, default IN)
+            
+        Returns:
+            List of FlexTransfer objects with their lots populated
+        """
+        transfers_by_date = {}  # date -> FlexTransfer
+        
+        try:
+            root = ET.fromstring(xml_content)
+            
+            # First, parse Transfer elements (summaries)
+            for element in root.findall('.//Transfer'):
+                elem_symbol = element.get('symbol', '').upper()
+                elem_direction = element.get('direction', '').upper()
+                
+                if elem_symbol == symbol.upper() and elem_direction == direction.upper():
+                    try:
+                        transfer = FlexTransfer.from_xml(element)
+                        if transfer.quantity > 0:
+                            transfers_by_date[transfer.transfer_date] = transfer
+                    except Exception as e:
+                        self.warnings.append(f"Error parsing transfer: {e}")
+            
+            # Then, parse TransferLot elements (individual lots)
+            for element in root.findall('.//TransferLot'):
+                elem_symbol = element.get('symbol', '').upper()
+                elem_direction = element.get('direction', '').upper()
+                
+                if elem_symbol == symbol.upper() and elem_direction == direction.upper():
+                    try:
+                        lot = FlexTransferLot.from_xml(element)
+                        if lot.quantity > 0:
+                            # Find parent transfer by date
+                            if lot.transfer_date in transfers_by_date:
+                                transfers_by_date[lot.transfer_date].lots.append(lot)
+                            else:
+                                # Create a transfer if it doesn't exist
+                                transfer = FlexTransfer(
+                                    symbol=element.get('symbol', ''),
+                                    transfer_date=lot.transfer_date,
+                                    quantity=lot.quantity,
+                                    position_amount=Decimal('0'),
+                                    cost_per_share=Decimal('0'),
+                                    description=element.get('description', ''),
+                                    direction=elem_direction,
+                                    isin=element.get('isin', ''),
+                                    lots=[lot],
+                                )
+                                transfers_by_date[lot.transfer_date] = transfer
+                    except Exception as e:
+                        self.warnings.append(f"Error parsing transfer lot: {e}")
+        
+        except ET.ParseError as e:
+            self.warnings.append(f"XML parse error: {e}")
+        
+        # Convert to list and sort by date
+        transfers = list(transfers_by_date.values())
+        transfers.sort(key=lambda t: t.transfer_date)
+        
+        return transfers
+
 
 
 async def setup_flex_service_instructions():

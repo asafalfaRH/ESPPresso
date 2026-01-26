@@ -66,6 +66,8 @@ class EquatePlusReader:
         headless: bool = False,
         slow_mo: int = 100,
         discount_rate: Decimal = Decimal("0.15"),
+        username: str = "",
+        password: str = "",
     ):
         """
         Initialize EquatePlus reader.
@@ -76,11 +78,15 @@ class EquatePlusReader:
             headless: Run browser in headless mode (default False for transparency)
             slow_mo: Slow down operations by this many ms (for visibility)
             discount_rate: ESPP discount rate for FMV calculation
+            username: EquatePlus username for auto-login (optional)
+            password: EquatePlus password for auto-login (optional)
         """
         self.login_url = login_url
         self.login_timeout = login_timeout
         self.headless = headless
         self.slow_mo = slow_mo
+        self.username = username
+        self.password = password
         
         # Initialize safety guard with strict settings
         self.safety = SafetyGuard(SafetyConfig(
@@ -655,15 +661,163 @@ class EquatePlusReader:
         self.safety.safe_navigate(self.page, self.login_url)
         await self.page.goto(self.login_url)
     
+    async def _auto_fill_credentials(self, on_status: Optional[callable] = None) -> bool:
+        """
+        Auto-fill username and password if provided.
+        
+        EquatePlus uses a TWO-STEP login:
+        1. Enter username → Click "Continue"
+        2. Password field appears → Enter password → Click "Log In"
+        
+        Returns:
+            True if credentials were filled and submitted
+        """
+        if not self.username or not self.password:
+            return False
+        
+        def log(msg: str):
+            if on_status:
+                on_status(msg)
+            self.warnings.append(msg)
+        
+        try:
+            log("🔐 Auto-filling EquatePlus credentials...")
+            
+            # Wait for page to be ready
+            await asyncio.sleep(1.5)
+            
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 1: Fill username and click Continue
+            # ═══════════════════════════════════════════════════════════════
+            username_selectors = [
+                "input[name='username']",
+                "input[name='user']",
+                "input[id='username']",
+                "input[id='user']",
+                "input[id='userName']",
+                "input[name='userName']",
+                "input[type='text']:first-of-type",
+                "input[placeholder*='user' i]",
+                "input[placeholder*='ID' i]",
+                "input[autocomplete='username']",
+            ]
+            
+            username_filled = False
+            for selector in username_selectors:
+                try:
+                    element = self.page.locator(selector).first
+                    if await element.is_visible(timeout=2000):
+                        await element.fill(self.username)
+                        log(f"✅ Auto-filled username")
+                        username_filled = True
+                        break
+                except:
+                    continue
+            
+            if not username_filled:
+                log("⚠️ Could not find username field for auto-fill")
+                return False
+            
+            # Click "Continue" button (first step of two-step login)
+            continue_selectors = [
+                "button:has-text('Continue')",
+                "input[value='Continue']",
+                "button[type='submit']",
+                "input[type='submit']",
+                "a:has-text('Continue')",
+                "button:has-text('Next')",
+            ]
+            
+            continue_clicked = False
+            for selector in continue_selectors:
+                try:
+                    element = self.page.locator(selector).first
+                    if await element.is_visible(timeout=2000):
+                        await element.click()
+                        log("✅ Clicked 'Continue' - waiting for password field...")
+                        continue_clicked = True
+                        break
+                except:
+                    continue
+            
+            if not continue_clicked:
+                log("⚠️ Could not find 'Continue' button - please click it manually")
+                return False
+            
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 2: Wait for password field and fill it
+            # ═══════════════════════════════════════════════════════════════
+            # Wait for the password page to load
+            await asyncio.sleep(2.0)
+            
+            password_selectors = [
+                "input[name='password']",
+                "input[name='pass']",
+                "input[id='password']",
+                "input[type='password']",
+                "input[autocomplete='current-password']",
+            ]
+            
+            password_filled = False
+            # Try multiple times as the page might take time to load
+            for attempt in range(3):
+                for selector in password_selectors:
+                    try:
+                        element = self.page.locator(selector).first
+                        if await element.is_visible(timeout=2000):
+                            await element.fill(self.password)
+                            log(f"✅ Auto-filled password")
+                            password_filled = True
+                            break
+                    except:
+                        continue
+                if password_filled:
+                    break
+                await asyncio.sleep(1.0)
+            
+            if not password_filled:
+                log("⚠️ Could not find password field - please enter it manually")
+                return False
+            
+            # Click the final login button
+            login_selectors = [
+                "button:has-text('Log In')",
+                "button:has-text('Login')",
+                "button:has-text('Sign In')",
+                "input[value='Log In']",
+                "input[value='Login']",
+                "button[type='submit']",
+                "input[type='submit']",
+            ]
+            
+            for selector in login_selectors:
+                try:
+                    element = self.page.locator(selector).first
+                    if await element.is_visible(timeout=2000):
+                        await element.click()
+                        log("✅ Clicked 'Log In' - waiting for 2FA or redirect...")
+                        return True
+                except:
+                    continue
+            
+            log("⚠️ Could not find 'Log In' button - please click it manually")
+            return False
+            
+        except Exception as e:
+            log(f"⚠️ Auto-fill error: {str(e)[:50]}")
+            return False
+    
     async def wait_for_login(
         self, 
-        on_countdown: Optional[callable] = None
+        on_countdown: Optional[callable] = None,
+        on_status: Optional[callable] = None
     ) -> bool:
         """
         Wait for user to complete login.
         
         Args:
             on_countdown: Callback function for countdown display (receives seconds_remaining)
+            on_status: Callback function for status messages
             
         Returns:
             True if login successful
@@ -671,6 +825,13 @@ class EquatePlusReader:
         Raises:
             LoginTimeoutError: If timeout exceeded
         """
+        # Try auto-fill if credentials are available
+        if self.username and self.password:
+            await self._auto_fill_credentials(on_status)
+        else:
+            if on_status:
+                on_status("⏳ No saved credentials - please log in manually")
+        
         start_time = datetime.now()
         
         while True:
@@ -829,69 +990,127 @@ class EquatePlusReader:
         
         IMPORTANT: EquatePlus already provides FMV! We extract it directly.
         """
+        # Helper to report status to activity log
+        def report_status(msg: str):
+            if hasattr(self, '_on_status') and self._on_status:
+                self._on_status(msg)
+            self.warnings.append(msg)
+        
         try:
-            # Smart wait for SPA content to fully load
-            await self._smart_wait_for_load(timeout_ms=10000)
+            # Quick wait for SPA content - reduced timeout
+            report_status("📄 Loading Overview page...")
+            await self._smart_wait_for_load(timeout_ms=2000)
             
             page_text = await self.page.inner_text("body")
-            self.warnings.append(f"Overview page text length: {len(page_text)} chars")
+            report_status(f"✅ Overview page loaded ({len(page_text)} chars)")
             
             # Save initial page text for debugging
             Path("data/debug_initial_text.txt").write_text(page_text, encoding='utf-8')
-            self.warnings.append("Saved: data/debug_initial_text.txt")
             
-            # Step 1: Click "Plan details" to navigate to Plan Details page
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 1: Navigate to Plan Details page
+            # ═══════════════════════════════════════════════════════════════
+            report_status("📍 STEP 1: Navigating to Plan Details page...")
             plan_details_clicked = await self._click_plan_details()
             
             if plan_details_clicked:
-                # Smart wait for Plan Details page to load
-                await self._smart_wait_for_load(timeout_ms=10000)
+                report_status("✅ Clicked 'Plan details' - loading page...")
+                # Quick wait for Plan Details page to load - reduced timeout
+                await self._smart_wait_for_load(timeout_ms=2000)
                 
-                # Take screenshot of Plan Details page
+                report_status("📄 Plan Details page loaded")
+                
+                # Take screenshot (fast operation)
                 await self.page.screenshot(path="data/debug_plan_details.png")
-                self.warnings.append("Screenshot: data/debug_plan_details.png")
                 
                 # Save Plan Details page text
                 plan_details_text = await self.page.inner_text("body")
                 Path("data/debug_plan_details_text.txt").write_text(plan_details_text, encoding='utf-8')
-                self.warnings.append(f"Plan Details page text: {len(plan_details_text)} chars")
+            else:
+                report_status("⚠️ Could not find 'Plan details' button")
             
-            # Step 2: Click "See more" to expand the Shares table
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 2: Click "See more" to expand AVAILABLE > Shares table
+            # ═══════════════════════════════════════════════════════════════
+            report_status("📍 STEP 2: Looking for 'See more' button...")
             see_more_clicked = await self._click_see_more()
             
             if see_more_clicked:
-                # Quick wait for table expansion (dynamic content, not navigation)
-                await self._quick_sleep(1.0)
+                report_status("✅ Shares table expanded!")
+                # Quick wait for table expansion (reduced)
+                await self._quick_sleep(0.5)
                 
-                # Take screenshot after expanding
+                # Take screenshot (fast operation)
                 await self.page.screenshot(path="data/debug_after_see_more.png")
-                self.warnings.append("Screenshot: data/debug_after_see_more.png")
                 
                 # Save expanded page text
                 expanded_text = await self.page.inner_text("body")
                 Path("data/debug_expanded_text.txt").write_text(expanded_text, encoding='utf-8')
-                self.warnings.append(f"Expanded page text: {len(expanded_text)} chars")
+            else:
+                report_status("⚠️ Could not find 'See more' button")
             
-            # Step 3: Extract from the expanded table (current shares with FMV)
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 3: Extract current holdings from Shares table
+            # ═══════════════════════════════════════════════════════════════
+            report_status("📍 STEP 3: Extracting current holdings from Shares table...")
+            purchases_before = len(self.purchases)
             await self._extract_from_shares_table()
+            purchases_after = len(self.purchases)
+            new_purchases = purchases_after - purchases_before
             
-            # Step 4: ALWAYS try archived section for full purchase history
-            # The Purchase Cycles table has all historical data with Contribution dates
-            # The Archive table has transacted quantities
+            if new_purchases > 0:
+                report_status(f"✅ Extracted {new_purchases} entries from Shares table:")
+                # Log each new purchase
+                for p in self.purchases[purchases_before:]:
+                    report_status(f"   • {p.acquisition_date}: {p.quantity} shares @ FMV ${p.fmv_per_share}")
+            else:
+                report_status("⚠️ No new entries from Shares table")
+            
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 4: Extract from Purchase History / Archive sections
+            # ═══════════════════════════════════════════════════════════════
+            report_status("📍 STEP 4: Checking Purchase History & Archive sections...")
+            purchases_before = len(self.purchases)
             await self._try_archived_section()
+            purchases_after = len(self.purchases)
+            new_purchases = purchases_after - purchases_before
             
-            # Step 5: Try CSV download if available (SKIP if we already have good data)
+            if new_purchases > 0:
+                report_status(f"✅ Extracted {new_purchases} entries from Purchase History/Archive")
+            else:
+                report_status("ℹ️ No additional entries from Purchase History/Archive")
+            
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 5: Try CSV download if needed
+            # ═══════════════════════════════════════════════════════════════
             if not self.purchases or len(self.purchases) < 3:
-                await report_status("Trying CSV download as backup...")
+                report_status("📍 STEP 5: Trying CSV download as backup...")
                 await self._try_csv_download()
             else:
-                self.warnings.append(f"Skipping CSV download - already have {len(self.purchases)} purchases")
+                report_status(f"📍 STEP 5: Skipping CSV (already have {len(self.purchases)} purchases)")
             
-            # Step 6: If still no purchases, try text-based extraction as fallback
+            # ═══════════════════════════════════════════════════════════════
+            # STEP 6: Text extraction fallback if needed
+            # ═══════════════════════════════════════════════════════════════
             if not self.purchases:
-                await report_status("Trying text extraction fallback...")
+                report_status("📍 STEP 6: Trying text extraction fallback...")
                 page_text = await self.page.inner_text("body")
                 self._extract_purchase_shares_from_text(page_text)
+            
+            # ═══════════════════════════════════════════════════════════════
+            # SUMMARY
+            # ═══════════════════════════════════════════════════════════════
+            report_status(f"═══════════════════════════════════════════════════════")
+            report_status(f"📊 EXTRACTION COMPLETE: {len(self.purchases)} total purchases found")
+            if self.purchases:
+                # Group by year
+                years = {}
+                for p in self.purchases:
+                    year = p.acquisition_date.year if hasattr(p.acquisition_date, 'year') else str(p.acquisition_date)[:4]
+                    years[year] = years.get(year, 0) + 1
+                for year, count in sorted(years.items()):
+                    report_status(f"   • {year}: {count} purchases")
+            report_status(f"═══════════════════════════════════════════════════════")
                     
         except Exception as e:
             self.warnings.append(f"Main page extraction error: {str(e)}")
@@ -2085,7 +2304,9 @@ class EquatePlusReader:
                             self.warnings.append(f"Clicking 'Plan details' ({selector})")
                             self.safety.safe_click(element, button_text, selector)
                             await element.click()
-                            await self.page.wait_for_load_state("networkidle")
+                            # Use domcontentloaded instead of networkidle - MUCH faster
+                            await self.page.wait_for_load_state("domcontentloaded", timeout=3000)
+                            await self._quick_sleep(0.5)  # Brief pause for SPA rendering
                             return True
                     except:
                         continue
@@ -2098,34 +2319,48 @@ class EquatePlusReader:
     async def _click_see_more(self) -> bool:
         """Click the 'See more' button to expand the Shares table (under AVAILABLE section)."""
         try:
-            # Try to find all "See more" elements and click the one under AVAILABLE section
-            see_more_elements = await self.page.query_selector_all("text='See more'")
-            if not see_more_elements:
-                see_more_elements = await self.page.query_selector_all("text=See more")
+            print("[DEBUG] _click_see_more: Starting...")
             
-            self.warnings.append(f"Found {len(see_more_elements)} 'See more' elements")
+            # First, scroll down to find the AVAILABLE/Shares section
+            await self.page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+            await self._quick_sleep(0.2)  # Minimal scroll settle time
             
-            # Click all of them to expand all sections
-            clicked = False
-            for i, element in enumerate(see_more_elements):
+            print("[DEBUG] _click_see_more: Scrolled, looking for 'See more'...")
+            
+            # Try the fastest approach first - direct text locator
+            try:
+                see_more = self.page.get_by_text("See more", exact=True).first
+                if await see_more.is_visible():
+                    print("[DEBUG] _click_see_more: Found via get_by_text, clicking...")
+                    await see_more.click()
+                    await self._quick_sleep(0.3)
+                    print("[DEBUG] _click_see_more: Clicked!")
+                    return True
+            except Exception as e:
+                print(f"[DEBUG] _click_see_more: get_by_text failed: {e}")
+            
+            # Fallback: query selector
+            print("[DEBUG] _click_see_more: Trying query_selector...")
+            elements = await self.page.query_selector_all("text=See more")
+            print(f"[DEBUG] _click_see_more: Found {len(elements)} elements")
+            
+            for i, element in enumerate(elements):
                 try:
-                    # Check if element is visible
                     is_visible = await element.is_visible()
                     if is_visible:
-                        self.warnings.append(f"Clicking 'See more' #{i+1}")
+                        print(f"[DEBUG] _click_see_more: Clicking element {i}...")
                         await element.click()
-                        await self._quick_sleep(1.0)  # Brief wait for expansion
-                        clicked = True
+                        await self._quick_sleep(0.3)
+                        print("[DEBUG] _click_see_more: Success!")
+                        return True
                 except Exception as e:
-                    self.warnings.append(f"See more #{i+1} click error: {str(e)[:30]}")
+                    print(f"[DEBUG] _click_see_more: Element {i} failed: {e}")
                     continue
             
-            if clicked:
-                return True
-            
-            self.warnings.append("Could not find visible 'See more' button")
+            print("[DEBUG] _click_see_more: No elements worked")
             return False
         except Exception as e:
+            print(f"[DEBUG] _click_see_more: Exception: {e}")
             self.warnings.append(f"See more click error: {str(e)[:50]}")
             return False
     
@@ -2145,55 +2380,205 @@ class EquatePlusReader:
         """
         import re
         
+        purchases_found = 0
+        
         try:
-            # Try to find table rows
-            table_selectors = [
-                "table tbody tr",
-                "table tr",
-                "[role='row']",
-                "tr",
-            ]
+            # First, try text-based extraction (more reliable for EquatePlus SPA)
+            page_text = await self.page.inner_text("body")
+            self.warnings.append(f"Shares table text extraction: {len(page_text)} chars")
             
-            for selector in table_selectors:
-                rows = await self.page.query_selector_all(selector)
-                self.warnings.append(f"Found {len(rows)} rows with '{selector}'")
+            # Look for "Purchase Shares" entries in the text
+            # Format in page text:
+            # Purchase Shares
+            # Click here for more details.
+            # 	31 בדצמ׳ 2025	0.08135	$ 298.86	$ 254.04
+            
+            lines = page_text.split('\n')
+            self.warnings.append(f"Scanning {len(lines)} lines for Purchase Shares...")
+            print(f"[DEBUG] Scanning {len(lines)} lines for Purchase Shares...")
+            
+            i = 0
+            while i < len(lines):
+                line = lines[i].strip()
                 
-                if len(rows) > 0:
-                    for row in rows:
-                        try:
-                            row_text = await row.inner_text()
-                            
-                            # Only process "Purchase Shares" rows (skip Dividend Shares)
-                            if "Purchase Shares" not in row_text:
-                                continue
-                            
-                            self.warnings.append(f"Found Purchase row: {row_text[:80]}...")
-                            
-                            # Get all cells
-                            cells = await row.query_selector_all("td, [role='cell']")
-                            cell_values = []
-                            for cell in cells:
-                                cell_text = await cell.inner_text()
-                                cell_values.append(cell_text.strip())
-                            
-                            self.warnings.append(f"Cells: {cell_values}")
-                            
-                            # Parse the row
-                            purchase = self._parse_shares_table_row(cell_values)
-                            if purchase:
-                                self.purchases.append(purchase)
-                                self.warnings.append(f"✓ Extracted: {purchase.acquisition_date}, qty={purchase.quantity}, price=${purchase.purchase_price}")
-                                
-                        except Exception as e:
-                            self.warnings.append(f"Row error: {str(e)[:40]}")
-                            continue
+                # Found a "Purchase Shares" entry
+                if line == "Purchase Shares":
+                    self.warnings.append(f"📍 Found 'Purchase Shares' at line {i}")
+                    print(f"[DEBUG] 📍 Found 'Purchase Shares' at line {i}")
                     
-                    # If we found rows, don't try other selectors
-                    if self.purchases:
-                        break
+                    # Look for the data line (usually 1-3 lines after, starts with tab or has date pattern)
+                    for j in range(i+1, min(i+5, len(lines))):
+                        data_line = lines[j]
+                        print(f"[DEBUG]    Checking line {j}: '{data_line[:60]}...' has_tab={chr(9) in data_line}")
+                        
+                        # Check if this line has the data (contains tab-separated values or date pattern)
+                        # Hebrew date patterns: "31 בדצמ׳ 2025" or numbers followed by Hebrew text
+                        if '\t' in data_line or re.search(r'\d+\s+\d{4}', data_line) or re.search(r'\d+\s+ב[א-ת]', data_line):
+                            self.warnings.append(f"   Data line {j}: {data_line[:80]}...")
+                            print(f"[DEBUG]    ✓ Data line found at {j}")
+                            
+                            # Split by tabs and parse
+                            parts = [p.strip() for p in data_line.split('\t') if p.strip()]
+                            self.warnings.append(f"   Parts ({len(parts)}): {parts[:4]}...")
+                            print(f"[DEBUG]    Parts ({len(parts)}): {parts[:4]}")
+                            
+                            if len(parts) >= 3:
+                                print(f"[DEBUG]    Calling _parse_shares_text_row...")
+                                purchase = self._parse_shares_text_row(parts)
+                                if purchase:
+                                    self.purchases.append(purchase)
+                                    purchases_found += 1
+                                    self.warnings.append(f"   ✅ Parsed: {purchase.acquisition_date}, qty={purchase.quantity}, FMV=${purchase.fmv_per_share}")
+                                    print(f"[DEBUG]    ✅ SUCCESS: {purchase.acquisition_date}")
+                                else:
+                                    self.warnings.append(f"   ❌ Failed to parse row")
+                                    print(f"[DEBUG]    ❌ FAILED to parse row")
+                            else:
+                                self.warnings.append(f"   ⚠️ Not enough parts ({len(parts)})")
+                                print(f"[DEBUG]    ⚠️ Not enough parts")
+                            break
+                    
+                    i += 1
+                else:
+                    i += 1
+            
+            self.warnings.append(f"✅ Text extraction found {purchases_found} Purchase Shares entries")
+            
+            # Fallback: Try HTML table selectors if text extraction found nothing
+            if purchases_found == 0:
+                self.warnings.append("Trying HTML table selectors as fallback...")
+                table_selectors = [
+                    "table tbody tr",
+                    "table tr",
+                    "[role='row']",
+                    "tr",
+                ]
+                
+                for selector in table_selectors:
+                    rows = await self.page.query_selector_all(selector)
+                    self.warnings.append(f"Found {len(rows)} rows with '{selector}'")
+                    
+                    if len(rows) > 0:
+                        for row in rows:
+                            try:
+                                row_text = await row.inner_text()
+                                
+                                # Only process "Purchase Shares" rows (skip Dividend Shares)
+                                if "Purchase Shares" not in row_text:
+                                    continue
+                                
+                                self.warnings.append(f"Found Purchase row: {row_text[:80]}...")
+                                
+                                # Get all cells
+                                cells = await row.query_selector_all("td, [role='cell']")
+                                cell_values = []
+                                for cell in cells:
+                                    cell_text = await cell.inner_text()
+                                    cell_values.append(cell_text.strip())
+                                
+                                self.warnings.append(f"Cells: {cell_values}")
+                                
+                                # Parse the row
+                                purchase = self._parse_shares_table_row(cell_values)
+                                if purchase:
+                                    self.purchases.append(purchase)
+                                    self.warnings.append(f"✓ Extracted: {purchase.acquisition_date}, qty={purchase.quantity}, price=${purchase.purchase_price}")
+                                    
+                            except Exception as e:
+                                self.warnings.append(f"Row error: {str(e)[:40]}")
+                                continue
+                        
+                        # If we found rows, don't try other selectors
+                        if self.purchases:
+                            break
             
         except Exception as e:
             self.warnings.append(f"Table extraction error: {str(e)}")
+    
+    def _parse_shares_text_row(self, parts: List[str]) -> Optional[ESPPPurchase]:
+        """
+        Parse a Purchase Shares row from text extraction.
+        
+        Parts from tab-separated text:
+        [0] Date: "31 בדצמ׳ 2025" (Hebrew date)
+        [1] Quantity: "0.08135"
+        [2] FMV: "$ 298.86"
+        [3] Purchase price: "$ 254.04"
+        ...
+        """
+        import re
+        from datetime import date
+        
+        try:
+            self.warnings.append(f"   🔍 Parsing row with {len(parts)} parts")
+            print(f"[DEBUG]       🔍 Parsing row with {len(parts)} parts: {parts[:4]}")
+            
+            if len(parts) < 3:
+                self.warnings.append(f"   ❌ Not enough parts: {parts}")
+                print(f"[DEBUG]       ❌ Not enough parts")
+                return None
+            
+            # Parse date (first part)
+            self.warnings.append(f"   📅 Parsing date: '{parts[0]}'")
+            print(f"[DEBUG]       📅 Parsing date: '{parts[0]}'")
+            purchase_date = self._parse_hebrew_date(parts[0])
+            print(f"[DEBUG]       Date result: {purchase_date}")
+            if not purchase_date:
+                self.warnings.append(f"   ❌ Could not parse date: '{parts[0]}'")
+                print(f"[DEBUG]       ❌ Date is None, returning")
+                return None
+            self.warnings.append(f"   ✅ Date parsed: {purchase_date}")
+            print(f"[DEBUG]       ✅ Date OK: {purchase_date}")
+            
+            # Parse quantity (second part)
+            self.warnings.append(f"   📊 Parsing quantity: '{parts[1]}'")
+            print(f"[DEBUG]       📊 Parsing quantity: '{parts[1]}'")
+            qty_match = re.search(r'([\d.]+)', parts[1])
+            if not qty_match:
+                self.warnings.append(f"   ❌ Could not parse quantity: '{parts[1]}'")
+                print(f"[DEBUG]       ❌ Quantity parse failed")
+                return None
+            quantity = Decimal(qty_match.group(1))
+            self.warnings.append(f"   ✅ Quantity: {quantity}")
+            print(f"[DEBUG]       ✅ Quantity: {quantity}")
+            
+            # Parse FMV (third part) - this is the Purchase FMV
+            fmv = Decimal("0")
+            if len(parts) > 2 and parts[2]:
+                self.warnings.append(f"   💰 Parsing FMV: '{parts[2]}'")
+                print(f"[DEBUG]       💰 Parsing FMV: '{parts[2]}'")
+                fmv_match = re.search(r'(?:US\s*)?\$?\s*([\d.]+)', parts[2].replace(',', ''))
+                if fmv_match:
+                    fmv = Decimal(fmv_match.group(1))
+                    self.warnings.append(f"   ✅ FMV: ${fmv}")
+                    print(f"[DEBUG]       ✅ FMV: ${fmv}")
+            
+            # Parse purchase price (fourth part) - discounted price
+            purchase_price = Decimal("0")
+            if len(parts) > 3 and parts[3]:
+                price_match = re.search(r'(?:US\s*)?\$?\s*([\d.]+)', parts[3].replace(',', ''))
+                if price_match:
+                    purchase_price = Decimal(price_match.group(1))
+                    print(f"[DEBUG]       ✅ Price: ${purchase_price}")
+            
+            self.warnings.append(f"   ✅ Creating ESPPPurchase: date={purchase_date}, qty={quantity}, fmv=${fmv}")
+            print(f"[DEBUG]       ✅ Creating ESPPPurchase: date={purchase_date}, qty={quantity}, fmv=${fmv}, price=${purchase_price}")
+            
+            purchase = ESPPPurchase(
+                acquisition_date=purchase_date,
+                quantity=quantity,
+                purchase_price=purchase_price,
+                fmv_per_share=fmv
+            )
+            print(f"[DEBUG]       ✅ ESPPPurchase created successfully!")
+            return purchase
+            
+        except Exception as e:
+            import traceback
+            self.warnings.append(f"   ❌ Parse error: {str(e)}")
+            print(f"[DEBUG]       ❌ EXCEPTION: {str(e)}")
+            print(f"[DEBUG]       Traceback: {traceback.format_exc()}")
+            return None
     
     def _parse_shares_table_row(self, cells: List[str]) -> Optional[ESPPPurchase]:
         """
@@ -2730,20 +3115,20 @@ class EquatePlusReader:
         
         text_clean = text.strip()
         
-        # Hebrew month mappings (full and abbreviated)
+        # Hebrew month mappings (full and abbreviated, with/without geresh ׳)
         hebrew_months = {
-            'ינואר': 1, 'ינו': 1, 'בינו': 1,
-            'פברואר': 2, 'פבר': 2, 'בפבר': 2,
-            'מרץ': 3, 'מרס': 3, 'במרץ': 3, 'במרס': 3,
-            'אפריל': 4, 'אפר': 4, 'באפר': 4,
+            'ינואר': 1, 'ינו': 1, 'בינו': 1, "ינו׳": 1, "בינו׳": 1,
+            'פברואר': 2, 'פבר': 2, 'בפבר': 2, "פבר׳": 2, "בפבר׳": 2,
+            'מרץ': 3, 'מרס': 3, 'במרץ': 3, 'במרס': 3, "מרץ׳": 3, "במרץ׳": 3,
+            'אפריל': 4, 'אפר': 4, 'באפר': 4, "אפר׳": 4, "באפר׳": 4,
             'מאי': 5, 'במאי': 5,
-            'יוני': 6, 'יונ': 6, 'ביונ': 6,
-            'יולי': 7, 'יול': 7, 'ביול': 7,
-            'אוגוסט': 8, 'אוג': 8, 'באוג': 8,
-            'ספטמבר': 9, 'ספט': 9, 'בספט': 9,
-            'אוקטובר': 10, 'אוק': 10, 'באוק': 10,
-            'נובמבר': 11, 'נוב': 11, 'בנוב': 11,
-            'דצמבר': 12, 'דצמ': 12, 'בדצמ': 12,
+            'יוני': 6, 'יונ': 6, 'ביונ': 6, "יונ׳": 6, "ביונ׳": 6, 'ביוני': 6,
+            'יולי': 7, 'יול': 7, 'ביול': 7, "יול׳": 7, "ביול׳": 7, 'ביולי': 7,
+            'אוגוסט': 8, 'אוג': 8, 'באוג': 8, "אוג׳": 8, "באוג׳": 8,
+            'ספטמבר': 9, 'ספט': 9, 'בספט': 9, "ספט׳": 9, "בספט׳": 9,
+            'אוקטובר': 10, 'אוק': 10, 'באוק': 10, "אוק׳": 10, "באוק׳": 10,
+            'נובמבר': 11, 'נוב': 11, 'בנוב': 11, "נוב׳": 11, "בנוב׳": 11,
+            'דצמבר': 12, 'דצמ': 12, 'בדצמ': 12, "דצמ׳": 12, "בדצמ׳": 12,
         }
         
         # English month mappings (full and abbreviated, case-insensitive)
@@ -2786,23 +3171,37 @@ class EquatePlusReader:
                     continue
             
             # Strategy 2: Extract components manually (for Hebrew and mixed formats)
+            print(f"[DEBUG]          Strategy 2: manual parsing of '{text}'")
+            
             # Find year (2020-2030 range to be future-proof)
-            year_match = re.search(r'\b(20[2-3][0-9])\b', text)
+            year_match = re.search(r'(20[2-3][0-9])', text)
             if not year_match:
+                self.warnings.append(f"      Date parse: no year found in '{text}'")
+                print(f"[DEBUG]          ❌ No year found")
                 return None
             year = int(year_match.group(1))
+            self.warnings.append(f"      Date parse: year={year}")
+            print(f"[DEBUG]          Year: {year}")
             
-            # Find day (1-31)
-            day_match = re.search(r'\b([1-9]|[12][0-9]|3[01])\b', text)
+            # Find day (1-31) - look for numbers that aren't the year
+            # Remove year from text first to avoid matching year digits
+            text_without_year = text.replace(str(year), '')
+            day_match = re.search(r'(\d{1,2})', text_without_year)
             if not day_match:
+                self.warnings.append(f"      Date parse: no day found in '{text_without_year}'")
+                print(f"[DEBUG]          ❌ No day found in '{text_without_year}'")
                 return None
             day = int(day_match.group(1))
+            self.warnings.append(f"      Date parse: day={day}")
+            print(f"[DEBUG]          Day: {day}")
             
             # Find month - try Hebrew first
             month = None
             for heb, num in hebrew_months.items():
                 if heb in text:
                     month = num
+                    self.warnings.append(f"      Date parse: Hebrew month '{heb}'={month}")
+                    print(f"[DEBUG]          Hebrew month: '{heb}'={month}")
                     break
             
             # If no Hebrew month found, try English
@@ -3301,10 +3700,13 @@ class EquatePlusReader:
         await self.start_browser()
         
         if on_status:
-            on_status("Browser started. Please complete login...")
+            if self.username and self.password:
+                on_status("Browser started. Attempting auto-login...")
+            else:
+                on_status("Browser started. Please complete login...")
         
-        # Wait for user to login
-        await self.wait_for_login(on_countdown)
+        # Wait for user to login (will auto-fill if credentials available)
+        await self.wait_for_login(on_countdown, on_status)
         
         if on_status:
             on_status("✅ Login successful!")
@@ -3380,6 +3782,8 @@ async def sync_equateplus(
     discount_rate: Decimal = Decimal("0.15"),
     on_countdown: Optional[callable] = None,
     on_status: Optional[callable] = None,
+    username: str = "",
+    password: str = "",
 ) -> SyncResult:
     """
     Convenience function to sync from EquatePlus.
@@ -3390,6 +3794,8 @@ async def sync_equateplus(
         discount_rate: ESPP discount rate
         on_countdown: Countdown callback
         on_status: Status callback
+        username: EquatePlus username for auto-login (optional)
+        password: EquatePlus password for auto-login (optional)
         
     Returns:
         SyncResult with all data
@@ -3398,6 +3804,8 @@ async def sync_equateplus(
         login_url=login_url,
         login_timeout=login_timeout,
         discount_rate=discount_rate,
+        username=username,
+        password=password,
     ) as reader:
         return await reader.sync(
             on_countdown=on_countdown,

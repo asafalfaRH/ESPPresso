@@ -344,8 +344,30 @@ def cmd_ibkr_validate(args, config: dict, console: ConsoleOutput) -> int:
         
         # Get account ID if provided
         account_id = getattr(args, 'account', None)
+        
+        # Load saved IBKR credentials from settings file
+        ibkr_username = ""
+        ibkr_password = ""
+        settings_file = Path(config["output"]["data_dir"]) / "ibkr_settings.json"
+        if settings_file.exists():
+            try:
+                import json
+                with open(settings_file) as f:
+                    ibkr_settings = json.load(f)
+                    ibkr_username = ibkr_settings.get("username", "")
+                    ibkr_password = ibkr_settings.get("password", "")
+                    if not account_id:
+                        account_id = ibkr_settings.get("account_id", "")
+                    if ibkr_username and ibkr_password:
+                        console.console.print(f"[green]✓ Loaded IBKR credentials from settings[/green]")
+            except Exception as e:
+                console.print_warning(f"Could not load IBKR settings: {e}")
+        
         if account_id:
             console.console.print(f"[cyan]Account ID:[/cyan] {account_id}")
+        
+        # Check if keep-open mode
+        keep_open = getattr(args, 'keep_open', False)
         
         # Run validation
         async def run_validation():
@@ -353,6 +375,9 @@ def cmd_ibkr_validate(args, config: dict, console: ConsoleOutput) -> int:
                 login_timeout=config.get("ibkr", {}).get("login_timeout", 300),
                 headless=config.get("browser", {}).get("headless", False),
                 slow_mo=config.get("browser", {}).get("slow_mo", 100),
+                username=ibkr_username,
+                password=ibkr_password,
+                keep_open=keep_open,
             ) as reader:
                 return await reader.run_validation(
                     calculated_lots=result.calculated_lots,
@@ -992,6 +1017,11 @@ For more information, see README.md
         "--verbose", "-v",
         action="store_true",
         help="Show detailed match information",
+    )
+    ibkr_parser.add_argument(
+        "--keep-open", "-k",
+        action="store_true",
+        help="Keep browser open after navigation for manual debugging",
     )
     
     # IBKR Update command
