@@ -351,13 +351,13 @@ class ESPPApp:
     
     def _build_layout(self):
         """Build the main layout"""
-        # Log viewer column
+        # Log viewer column - needs explicit height for scrolling to work
         self.log_column = ft.Column(
             controls=[],
             spacing=2,
-            scroll=ft.ScrollMode.AUTO,
+            scroll=ft.ScrollMode.ALWAYS,  # Always show scrollbar
             auto_scroll=True,
-            expand=True,
+            height=550,  # Fixed height enables scrolling
         )
         
         # Navigation items
@@ -1172,6 +1172,25 @@ class ESPPApp:
                 status_icon = "✅" if unmatched == 0 else "⚠️"
                 status_color = Colors.SUCCESS if unmatched == 0 else Colors.WARNING
                 
+                # Create CSV download handler for this transfer
+                def make_csv_download_handler(transfer_group):
+                    def handler(e):
+                        self._download_transfer_csv(transfer_group)
+                    return handler
+                
+                # CSV download button (only if we have matched lots)
+                csv_button = ft.Container(
+                    content=ft.TextButton(
+                        content=ft.Row([
+                            ft.Text("📥", size=12),
+                            ft.Text("CSV", size=10, color=Colors.TEXT_PRIMARY),
+                        ], spacing=2, tight=True),
+                        on_click=make_csv_download_handler(group),
+                        tooltip="Download CSV for IBKR cost basis upload",
+                    ),
+                    visible=matched > 0,
+                )
+                
                 all_rows.append(
                     ft.Container(
                         content=ft.Row([
@@ -1180,6 +1199,7 @@ class ESPPApp:
                             ft.Container(expand=True),
                             ft.Text(f"{total_qty:.4f} shares", size=12, color=Colors.TEXT_SECONDARY),
                             ft.Text(f"${total_cost:.2f}", size=12, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
+                            csv_button,
                             ft.Text(status_icon, size=12),
                         ], spacing=10),
                         bgcolor=Colors.BG_ELEVATED,
@@ -2428,6 +2448,145 @@ class ESPPApp:
         self._log(f"🎭 Demo IBKR Validation: {total_transfers} transfers, {matched_count} lots matched, {unmatched_count} unmatched", "warning")
         self._log(f"🎭 Total FMV Cost Basis: ${total_expected_cost:,.2f}", "info")
     
+    def _download_transfer_csv(self, transfer_group: dict):
+        """
+        Generate CSV and save to Downloads folder.
+        
+        Automatically detects:
+        - WSL: Saves to Windows Downloads folder via /mnt/c/Users/...
+        - Pure Linux: Saves to ~/Downloads or ./data
+        
+        CSV Format for IBKR Cost Basis:
+        Symbol,Quantity,Acquisition Date,Cost Basis,FMV Per Share,Transfer Date
+        
+        Args:
+            transfer_group: Dictionary with transfer details and lots
+        """
+        import csv
+        from pathlib import Path
+        import os
+        
+        transfer_date_str = transfer_group['transfer_date_str']
+        lots = transfer_group['lots']
+        
+        # Filter only matched lots (with valid acquisition dates and FMV)
+        matched_lots = [lot for lot in lots if lot['status'] == 'matched' and lot['fmv'] is not None]
+        
+        if not matched_lots:
+            self._log(f"⚠️ No matched lots to export for transfer {transfer_date_str}", "warning")
+            return
+        
+        try:
+            # Detect environment and find best download location
+            output_dir = None
+            location_type = None
+            display_path = None
+            
+            # 1. Try WSL Windows Downloads folder
+            # Check for WSL by looking for /mnt/c
+            if Path("/mnt/c").exists():
+                # Find Windows username
+                users_path = Path("/mnt/c/Users")
+                if users_path.exists():
+                    for user_dir in users_path.iterdir():
+                        if user_dir.is_dir() and user_dir.name not in ['Public', 'Default', 'Default User', 'All Users']:
+                            windows_downloads = user_dir / "Downloads"
+                            if windows_downloads.exists():
+                                output_dir = windows_downloads
+                                location_type = "wsl"
+                                display_path = f"C:\\Users\\{user_dir.name}\\Downloads"
+                                break
+            
+            # 2. Try Linux ~/Downloads folder
+            if output_dir is None:
+                linux_downloads = Path.home() / "Downloads"
+                if linux_downloads.exists():
+                    output_dir = linux_downloads
+                    location_type = "linux"
+                    display_path = str(linux_downloads)
+            
+            # 3. Fallback to local data folder
+            if output_dir is None:
+                output_dir = Path("data")
+                output_dir.mkdir(exist_ok=True)
+                location_type = "local"
+                display_path = str(output_dir.absolute())
+            
+            filename = f"ibkr_cost_basis_{transfer_date_str}.csv"
+            filepath = output_dir / filename
+            
+            # Write CSV file
+            with open(filepath, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                
+                # Write header - IBKR compatible format
+                writer.writerow([
+                    "Symbol",
+                    "Quantity",
+                    "Acquisition Date",
+                    "Cost Basis",
+                    "FMV Per Share",
+                    "Transfer Date",
+                    "Lot"
+                ])
+                
+                # Write each lot
+                for i, lot in enumerate(matched_lots):
+                    lot_letter = chr(65 + i)  # A, B, C...
+                    qty = lot['quantity']
+                    acq_date = lot['acquisition_date_str']
+                    fmv = lot['fmv']
+                    cost_basis = lot['expected_cost']
+                    
+                    # Format acquisition date as YYYYMMDD for IBKR
+                    acq_date_formatted = acq_date.replace('-', '')
+                    
+                    writer.writerow([
+                        "IBM",
+                        f"{qty:.5f}",
+                        acq_date_formatted,
+                        f"{cost_basis:.2f}",
+                        f"{fmv:.2f}",
+                        transfer_date_str.replace('-', ''),
+                        f"Lot {lot_letter}"
+                    ])
+            
+            # Log success with clear location info
+            self._log(f"", "info")
+            self._log(f"═══════════════════════════════════════════════════════", "success")
+            self._log(f"📥 CSV DOWNLOADED SUCCESSFULLY", "success")
+            self._log(f"═══════════════════════════════════════════════════════", "success")
+            self._log(f"📄 File: {filename}", "info")
+            self._log(f"📁 Location: {display_path}", "info")
+            
+            if location_type == "wsl":
+                self._log(f"💡 Open Windows File Explorer → Downloads folder", "info")
+            elif location_type == "linux":
+                self._log(f"💡 Open your file manager → Downloads folder", "info")
+            else:
+                self._log(f"💡 File saved in application data folder", "info")
+            
+            self._log(f"📊 Contains {len(matched_lots)} lots for transfer {transfer_date_str}", "info")
+            self._log(f"═══════════════════════════════════════════════════════", "success")
+            
+            # Show snackbar notification
+            snack_msg = f"✅ CSV saved to Downloads: {filename}"
+            if location_type == "wsl":
+                snack_msg = f"✅ CSV saved to Windows Downloads: {filename}"
+            
+            self.page.snack_bar = ft.SnackBar(
+                content=ft.Text(snack_msg),
+                action="OK",
+                duration=5000,
+            )
+            self.page.snack_bar.open = True
+            self.page.update()
+                
+        except Exception as e:
+            self._log(f"❌ Failed to generate CSV: {str(e)}", "error")
+            import traceback
+            traceback.print_exc()
+    
     def _run_ibkr_validation(self):
         """Run IBKR validation in background (wrapper for async method)"""
         import asyncio
@@ -3483,7 +3642,7 @@ class ESPPApp:
     # =========================================================================
     
     def _log(self, message: str, type: str = "info"):
-        """Add log entry with text wrapping"""
+        """Add log entry with text wrapping and auto-scroll to bottom"""
         # Guard: ensure log_column is initialized
         if not self.log_column:
             return
@@ -3516,6 +3675,8 @@ class ESPPApp:
         if self.page:
             try:
                 self.log_column.update()
+                # Force scroll to bottom to show new entry
+                self.log_column.scroll_to(offset=-1, duration=0)
             except:
                 pass
     
