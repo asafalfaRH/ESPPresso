@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>🔴 For Red Hat Users</strong> &nbsp;|&nbsp; Build & Design by <strong>Asaf Alfandary</strong>
+  <strong>🔴 For Red Hat Users</strong>
   <br>
   <a href="https://gitlab.cee.redhat.com/aalfanda/ESPPresso">gitlab.cee.redhat.com/aalfanda/ESPPresso</a>
 </p>
@@ -20,24 +20,30 @@
 |---------|-------------|
 | ☕ **Modern GUI** | Professional dark-themed interface built with Flet |
 | 🔄 **Auto-Sync** | Extract ESPP history from EquatePlus with one click |
+| 🔗 **IBKR Integration** | Connect to IBKR Flex API for automatic transfer matching |
+| 📥 **CSV Export** | Download CSV files ready for IBKR cost basis upload |
 | 🧮 **Smart Calculator** | Calculate FMV-based cost basis for IBKR transfers |
+| 💵 **Sell Calculator** | Plan sales with tax estimation |
 | 📋 **Lot Tracking** | Track completed transfers with persistent storage |
 | 📊 **Real-time Logs** | See every step as it happens |
-| 🔒 **Safe & Secure** | Read-only access, no credentials stored |
+| 🔐 **Auto-Login** | Optional auto-fill for EquatePlus credentials |
+| 🔒 **Safe & Secure** | Read-only access, credentials stored locally only |
 
 ---
 
 ## 🎯 What Problem Does This Solve?
 
-When you transfer ESPP shares from **Computershare** to **Interactive Brokers (IBKR)**, the cost basis is often **wrong**. 
+When you transfer ESPP shares from **Computershare/EquatePlus** to **Interactive Brokers (IBKR)**, the cost basis is often **wrong**. 
 
-IBKR doesn't know the Fair Market Value (FMV) of your ESPP purchases, so you need to manually update it. **ESPPresso** automates the calculation:
+IBKR doesn't know the Fair Market Value (FMV) of your ESPP purchases, so you need to manually update it. **ESPPresso** automates the entire process:
 
 ```
 ┌─────────────────────┐     ┌─────────────────────┐     ┌─────────────────────┐
 │    EquatePlus       │ ──► │     ESPPresso       │ ──► │       IBKR          │
 │  (Purchase History) │     │  (FMV Calculator)   │     │  (Cost Basis Entry) │
 └─────────────────────┘     └─────────────────────┘     └─────────────────────┘
+         │                           │                           │
+    Auto-Sync              IBKR Flex API Match           CSV Upload Ready
 ```
 
 ---
@@ -48,6 +54,7 @@ IBKR doesn't know the Fair Market Value (FMV) of your ESPP purchases, so you nee
 |-------------|-----|
 | **EquatePlus account** | To extract your ESPP purchase history |
 | **IBKR account** | Where your transferred shares are |
+| **IBKR Flex Query** | For automatic transfer matching (see Setup) |
 | **Python 3.10+** | To run the tool |
 | **Linux/WSL** | Tested on Linux (WSL2 works great) |
 
@@ -63,8 +70,8 @@ git clone git@gitlab.cee.redhat.com:aalfanda/ESPPresso.git
 cd ESPPresso
 
 # Create virtual environment
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -72,14 +79,20 @@ pip install -r requirements.txt
 # Install browser for EquatePlus sync
 playwright install chromium
 
-# Install the CLI
+# Install the CLI (optional - for 'espp' command)
 pip install -e .
 ```
 
 ### Launch the GUI ☕
 
+**Option 1: Using the CLI (after `pip install -e .`)**
 ```bash
 espp gui --web
+```
+
+**Option 2: Direct Python launch**
+```bash
+python -m espp_tool.cli gui --web
 ```
 
 This opens ESPPresso in your browser at `http://127.0.0.1:PORT`
@@ -88,31 +101,58 @@ This opens ESPPresso in your browser at `http://127.0.0.1:PORT`
 
 ## 🖥️ GUI Overview
 
-### 1️⃣ Sync Tab
-Connect to EquatePlus and extract your ESPP purchase history.
+### 1️⃣ Sync Tab - The Main Dashboard
 
-- Click **Start Sync** → Browser opens for login
-- Complete your login (username, password, 2FA)
-- ESPPresso extracts all your purchase data (READ-ONLY)
-- View your purchase history with pagination
+**Step 1: Configure IBKR (one-time setup)**
+1. Go to **Settings** tab
+2. Enter your **IBKR Account ID**
+3. Enter your **Flex Token** and **Query ID** (see IBKR Setup below)
+4. (Optional) Add EquatePlus username/password for auto-login
+5. Click **Save All Settings**
 
-### 2️⃣ Calculator Tab (IBKR Cost Basis)
-Calculate and track cost basis for IBKR transfers.
+**Step 2: Start Sync**
+1. Click **Start Sync** → Browser opens for EquatePlus login
+2. Complete your login (username, password, 2FA) - or let auto-login fill it
+3. ESPPresso extracts all your purchase data (READ-ONLY)
+4. IBKR Flex API fetches your transfer history
+5. **Automatic matching** links each IBKR lot to its EquatePlus acquisition date
 
-**Steps 1-6:** Follow the on-screen instructions to navigate IBKR
+**Step 3: Review & Export**
+- View **Purchase History** organized by year
+- Each transfer shows matched lots with:
+  - Acquisition Date (from EquatePlus)
+  - Quantity
+  - FMV per share
+  - Total Cost Basis
+- Click **📥 CSV** to download cost basis file for IBKR upload
 
-**Step 7:** Enter the Transfer Date and Account Number from IBKR
+### 2️⃣ Calculator Tab
+Manual FMV calculator for quick calculations.
 
-**Step 8:** Add your lots
-- Select **Acquisition Date** from dropdown (auto-populated from sync)
-- Enter **Quantity** from IBKR
-- See **FMV/Share** and **Total Cost** calculated automatically
-- Click **Copy** to copy each total cost to clipboard
+### 3️⃣ Sell Tab
+Plan share sales with estimated tax calculations.
 
-**Mark as Done:** Save completed transfers for future reference
+### 4️⃣ Settings Tab
+- IBKR Flex API configuration
+- EquatePlus auto-login credentials
+- Quick links to IBKR and EquatePlus portals
 
-### 3️⃣ Settings Tab
-Configure your preferences and view system information.
+---
+
+## 🔧 IBKR Flex Query Setup
+
+To enable automatic transfer matching, you need to create a Flex Query in IBKR:
+
+1. Login to **IBKR Client Portal**
+2. Go to **Performance & Reports** → **Flex Queries**
+3. Click **Create** → **Activity Flex Query**
+4. Configure:
+   - **Query Name**: ESPPresso Transfers
+   - **Date Period**: Last 365 Calendar Days (or custom range)
+   - **Sections**: Enable **Transfers** (TransferLot)
+5. Save and note the **Query ID**
+6. Go to **Flex Web Service** → Generate **Flex Token**
+7. Enter both in ESPPresso Settings
 
 ---
 
@@ -136,28 +176,32 @@ Cost_Basis = FMV × Quantity
 
 ---
 
-## 💻 CLI Commands
+## 📥 CSV Export for IBKR
 
-For those who prefer the command line:
+When you click the **📥 CSV** button for a transfer, ESPPresso generates a file like:
+
+```csv
+Symbol,Quantity,Acquisition Date,Cost Basis,FMV Per Share,Transfer Date,Lot
+IBM,3.21170,20251201,959.88,298.87,20260114,Lot A
+IBM,0.78830,20251101,240.40,304.96,20260114,Lot B
+```
+
+**File is saved to:**
+- **WSL**: `C:\Users\<username>\Downloads\`
+- **Linux**: `~/Downloads/`
+
+---
+
+## 💻 CLI Commands
 
 | Command | Description |
 |---------|-------------|
 | `espp gui` | Launch graphical interface |
 | `espp gui --web` | Launch GUI in web browser |
-| `espp sync` | Extract data from EquatePlus |
-| `espp ibkr-update --date DATE --account ID` | Calculate cost basis for a transfer |
+| `espp gui --demo` | Launch with demo data (for testing) |
+| `espp sync` | Extract data from EquatePlus (CLI mode) |
 | `espp calculate` | Manual FMV calculation |
 | `espp setup` | Check installation & show guide |
-
-### Example: CLI Mode
-
-```bash
-# Sync from EquatePlus
-espp sync
-
-# Calculate cost basis for a transfer
-espp ibkr-update --date 2025-01-15 --account U12345678
-```
 
 ---
 
@@ -168,18 +212,20 @@ ESPPresso/
 ├── src/espp_tool/
 │   ├── gui/              # Flet GUI application
 │   │   ├── app.py        # Main application
-│   │   ├── theme.py      # Red Hat color theme
-│   │   └── components.py # Reusable UI components
+│   │   └── theme.py      # Red Hat color theme
 │   ├── browser/          # Browser automation
-│   │   └── equateplus.py # EquatePlus sync logic
+│   │   ├── equateplus.py # EquatePlus sync logic
+│   │   └── ibkr.py       # IBKR browser automation
 │   ├── cli.py            # Command-line interface
 │   ├── calculator.py     # FMV calculations
+│   ├── ibkr_flex.py      # IBKR Flex API client
 │   └── models.py         # Data models
-├── config/               # Configuration files
 ├── data/                 # Synced data storage
-│   ├── sync_result_new.json    # Latest sync data
-│   └── calc2_completed.json    # Completed transfers
+│   ├── equateplus_sync_*.json  # Sync results
+│   ├── ibkr_settings.json      # IBKR configuration
+│   └── ibkr_cost_basis_*.csv   # Exported CSVs
 ├── requirements.txt
+├── setup.py
 └── README.md
 ```
 
@@ -190,14 +236,30 @@ ESPPresso/
 | Feature | Description |
 |---------|-------------|
 | ✅ **Read-Only** | Never modifies EquatePlus or IBKR automatically |
-| ✅ **No Credentials Stored** | You login directly in the browser |
+| ✅ **Local Storage** | Credentials stored only on your machine |
 | ✅ **You Control Login** | Tool waits for you to complete 2FA |
 | ✅ **All Actions Logged** | Real-time activity log shows every step |
-| ✅ **Local Data Only** | Your data stays on your machine |
+| ✅ **No Cloud** | All data stays on your machine |
 
 ---
 
 ## ❓ FAQ
+
+<details>
+<summary><strong>How do I get my IBKR Flex Token?</strong></summary>
+
+1. Login to IBKR Client Portal
+2. Go to **Settings** → **Reporting** → **Flex Queries**
+3. Click **Flex Web Service** at the bottom
+4. Click **Generate** to create a new token
+5. Copy the token to ESPPresso Settings
+</details>
+
+<details>
+<summary><strong>What if some lots show "No match"?</strong></summary>
+
+This means the IBKR lot quantity doesn't exactly match any EquatePlus purchase. You can manually select the correct acquisition date from the dropdown menu.
+</details>
 
 <details>
 <summary><strong>Where do I find lot details in IBKR?</strong></summary>
@@ -207,44 +269,31 @@ ESPPresso/
 3. Select your account, click **Continue**
 4. Click **Position Transfer** tab
 5. Select the transfer date
-6. You'll see each lot with: Acquisition Date, Quantity, Total Cost
 </details>
 
 <details>
-<summary><strong>What if I have multiple transfers?</strong></summary>
+<summary><strong>Can I use this on Windows?</strong></summary>
 
-Use the Calculator tab for each transfer date. Mark each one as "Done" to track your progress. All completed transfers are saved and visible in the "Completed Transfer Dates" section.
-</details>
-
-<details>
-<summary><strong>What if EquatePlus sync fails?</strong></summary>
-
-1. Check the Activity Log for error details
-2. The tool saves data as it goes - check `data/` folder
-3. Try clicking **Start Sync** again
-</details>
-
-<details>
-<summary><strong>Can I use this without EquatePlus?</strong></summary>
-
-Yes! Use the CLI manual mode:
-```bash
-espp calculate
-```
-Enter your purchase data manually (date, price, quantity).
+Yes! Use WSL2 (Windows Subsystem for Linux). The tool automatically saves CSV files to your Windows Downloads folder when running in WSL.
 </details>
 
 ---
 
 ## 🤝 Contributing
 
-Contributions are welcome! 
+Contributions are welcome! All Red Hat employees are invited to contribute.
 
 1. Fork the repository
 2. Create your feature branch (`git checkout -b feature/amazing-feature`)
 3. Commit your changes (`git commit -m 'Add amazing feature'`)
 4. Push to the branch (`git push origin feature/amazing-feature`)
 5. Open a Merge Request
+
+**Ideas for contributions:**
+- Support for other brokers
+- Additional tax calculations
+- UI improvements
+- Bug fixes
 
 ---
 
@@ -257,12 +306,14 @@ MIT License - Use at your own risk.
 ## ⚠️ Disclaimer
 
 - This tool is for **informational purposes only**
-- Always consult a **tax professional** for tax advice
+- Always verify calculations and consult a **tax professional** for tax advice
 - Not affiliated with IBM, Red Hat, Computershare, or Interactive Brokers
 - The author is not responsible for any errors in cost basis calculations
 
----<p align="center">
+---
+
+<p align="center">
   <strong>☕ ESPPresso</strong> — Making ESPP cost basis management a breeze!
   <br><br>
-  <em>Build & Design by Asaf Alfandary</em>
+  <strong>Questions?</strong> Contact: aalfanda@redhat.com
 </p>
