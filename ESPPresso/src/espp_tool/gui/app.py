@@ -437,7 +437,7 @@ class ESPPApp:
                         ),
                         # Version
                         ft.Container(
-                            content=ft.Text("v1.0.0", size=11, color=Colors.TEXT_TERTIARY),
+                            content=ft.Text("v1.1.1", size=11, color=Colors.TEXT_TERTIARY),
                             padding=Spacing.MD,
                         ),
                     ], spacing=0, expand=True),
@@ -3974,7 +3974,7 @@ class ESPPApp:
                     ft.Container(width=12),
                     ft.Column([
                         ft.Text("ESPPresso", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                        ft.Text("Version 1.0.0", size=13, color=Colors.TEXT_SECONDARY),
+                        ft.Text("Version 1.1.1", size=13, color=Colors.TEXT_SECONDARY),
                     ], spacing=2),
                 ]),
                 ft.Container(height=Spacing.MD),
