@@ -394,6 +394,46 @@ class IBKRFlexClient:
             self.warnings.append(f"XML parse error: {e}")
         
         return lots
+    
+    def parse_open_positions(self, xml_content: str, symbol: str = "IBM") -> List[FlexLot]:
+        """
+        Parse ONLY current open positions from Flex report XML.
+        
+        This returns what you actually HOLD right now, not historical/sold lots.
+        Use this for Portfolio Summary (current holdings).
+        Use parse_lots() for historical cost basis validation.
+        
+        Args:
+            xml_content: XML report content
+            symbol: Stock symbol to filter (default IBM)
+            
+        Returns:
+            List of FlexLot objects representing current holdings
+        """
+        positions = []
+        
+        try:
+            root = ET.fromstring(xml_content)
+            
+            # Only look at OpenPosition elements - these are current holdings
+            for element in root.findall('.//OpenPosition'):
+                if element.get('symbol', '').upper() == symbol.upper():
+                    try:
+                        # Check if this is actual position data (has quantity > 0)
+                        qty_str = element.get('quantity') or element.get('position') or '0'
+                        qty = abs(Decimal(qty_str))
+                        
+                        if qty > 0:
+                            lot = FlexLot.from_xml(element)
+                            if lot is not None:
+                                positions.append(lot)
+                    except Exception as e:
+                        self.warnings.append(f"Error parsing open position: {e}")
+        
+        except ET.ParseError as e:
+            self.warnings.append(f"XML parse error: {e}")
+        
+        return positions
 
     def parse_transfers(self, xml_content: str, symbol: str = "IBM", direction: str = "IN") -> List[FlexTransfer]:
         """

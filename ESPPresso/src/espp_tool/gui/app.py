@@ -999,12 +999,17 @@ class ESPPApp:
             return ft.Container()
     
     def _build_portfolio_summary_card(self):
-        """Build portfolio summary card showing total holdings and returns"""
+        """Build portfolio summary card showing CURRENT holdings (not historical)"""
         
-        # Use all validated lots - summary rows are already filtered during parsing
-        # (FlexLot.from_xml returns None for rows without acquisition dates)
-        total_shares = sum(lot['quantity'] for lot in self.ibkr_lots_validated)
-        total_ibkr_cost = sum(lot['ibkr_cost'] for lot in self.ibkr_lots_validated)
+        # Use current holdings from OpenPositions (what you actually hold now)
+        # NOT historical lots (which include sold shares)
+        if hasattr(self, 'ibkr_current_holdings') and self.ibkr_current_holdings:
+            total_shares = self.ibkr_current_holdings['shares']
+            total_ibkr_cost = self.ibkr_current_holdings['cost_basis']
+        else:
+            # Fallback to validated lots if current holdings not available
+            total_shares = sum(lot['quantity'] for lot in self.ibkr_lots_validated)
+            total_ibkr_cost = sum(lot['ibkr_cost'] for lot in self.ibkr_lots_validated)
         
         # Get current IBM price
         current_price = self._get_current_ibm_price() or 297.54  # Fallback to recent price
@@ -1327,7 +1332,7 @@ class ESPPApp:
             content=ft.Column([
                 banner,
                 ft.Container(height=Spacing.SM) if banner.content else ft.Container(),
-                ft.Text("IBKR Lots (Source of Truth)", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Text("IBKR Cost Basis Validation (Historical Lots)", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
                 ft.Container(height=Spacing.XS),
                 header,
                 ft.Column(rows, spacing=0),
@@ -1935,9 +1940,22 @@ class ESPPApp:
             except Exception as save_ex:
                 self._log(f"   Could not save XML: {save_ex}", "warning")
             
-            # Parse IBKR lots (OpenPositions, Lots, Transfers, etc.)
+            # Parse IBKR lots (OpenPositions, Lots, Transfers, etc.) for cost basis validation
             ibkr_lots = client.parse_lots(xml_content, symbol="IBM")
-            self._log(f"   Found {len(ibkr_lots)} IBM lots in Flex report", "info")
+            self._log(f"   Found {len(ibkr_lots)} IBM lots in Flex report (historical)", "info")
+            
+            # Parse ONLY current open positions (what you actually hold now)
+            ibkr_open_positions = client.parse_open_positions(xml_content, symbol="IBM")
+            current_shares = sum(pos.quantity for pos in ibkr_open_positions)
+            current_cost = sum(pos.cost_basis for pos in ibkr_open_positions)
+            self._log(f"   Current holdings: {current_shares:.4f} shares, ${current_cost:.2f} cost basis", "info")
+            
+            # Store current holdings for Portfolio Summary
+            self.ibkr_current_holdings = {
+                'shares': float(current_shares),
+                'cost_basis': float(current_cost),
+                'positions': ibkr_open_positions,
+            }
             
             # Also try parsing transfers
             ibkr_transfers = client.parse_transfers(xml_content, symbol="IBM", direction="IN")
@@ -2208,6 +2226,15 @@ class ESPPApp:
             self._log("", "info")
             self._log("✅ EquatePlus data: Synced successfully", "success")
             self._log("✅ IBKR data: Validated against EquatePlus", "success")
+            
+            # Show current holdings info
+            if hasattr(self, 'ibkr_current_holdings') and self.ibkr_current_holdings:
+                curr_shares = self.ibkr_current_holdings['shares']
+                curr_cost = self.ibkr_current_holdings['cost_basis']
+                self._log(f"📊 Current IBKR holdings: {curr_shares:.4f} shares (${curr_cost:.2f} cost basis)", "info")
+                if curr_shares < 0.01:
+                    self._log("   (You've sold all your shares - showing historical validation)", "info")
+            
             if wrong_count == 0 and ok_count > 0:
                 self._log("", "info")
                 self._log("🛡️ YOU ARE SAFE! All cost basis values are correct! =)", "success")
@@ -3385,8 +3412,9 @@ class ESPPApp:
             bgcolor=Colors.BG_ELEVATED,
             border_color=Colors.BORDER,
             focused_border_color=Colors.RED,
-            on_change=on_log_level_change,
         )
+        # Set on_change after creation (Flet 0.80+ compatibility)
+        log_level_dropdown.on_change = on_log_level_change
         
         return ft.Container(
             content=ft.Column([
@@ -3554,16 +3582,31 @@ class ESPPApp:
                 ft.Text("  • Date Period: Last 365 Calendar Days (or longer)", size=11, color=Colors.TEXT_TERTIARY),
                 ft.Text("  • Include: Closed/Open Positions", size=11, color=Colors.TEXT_TERTIARY),
                 ft.Container(height=8),
-                ft.Text("CRITICAL: What to Include:", size=11, weight=ft.FontWeight.BOLD, color=Colors.WARNING),
+                ft.Text("CRITICAL: Sections to Enable:", size=11, weight=ft.FontWeight.BOLD, color=Colors.WARNING),
                 ft.Text("  1. Scroll down to the 'Sections' area", size=11, color=Colors.TEXT_TERTIARY),
                 ft.Text("  2. Find and CHECK these sections:", size=11, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=6),
+                ft.Text("     TRANSFERS (for transfer history):", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
                 ft.Text("     ☑️  Transfers", size=11, color=Colors.SUCCESS),
                 ft.Text("     ☑️  Transfer Lot (IMPORTANT!)", size=11, color=Colors.SUCCESS),
-                ft.Text("     ☑️  Open Positions (optional, for verification)", size=11, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=6),
+                ft.Text("     TRADES (for cost basis data):", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                ft.Text("     ☑️  Execution", size=11, color=Colors.SUCCESS),
+                ft.Text("     ☑️  Closed Lots (CRITICAL for cost basis!)", size=11, color=Colors.ERROR, weight=ft.FontWeight.BOLD),
+                ft.Text("     ☑️  Wash Sales", size=11, color=Colors.SUCCESS),
+                ft.Container(height=6),
+                ft.Text("     POSITIONS (for current holdings):", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                ft.Text("     ☑️  Open Positions", size=11, color=Colors.SUCCESS),
+                ft.Container(height=6),
+                ft.Text("     CORPORATE ACTIONS (for dividends):", size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                ft.Text("     ☑️  Detail", size=11, color=Colors.SUCCESS),
+                ft.Text("     ☑️  Closed Lots", size=11, color=Colors.SUCCESS),
                 ft.Container(height=8),
-                ft.Text("  3. For each checked section, configure fields:", size=11, color=Colors.TEXT_TERTIARY),
-                ft.Text("     • Transfers section: Include ALL fields (default is fine)", size=11, color=Colors.TEXT_TERTIARY),
-                ft.Text("     • Transfer Lot section: Include ALL fields (default is fine)", size=11, color=Colors.TEXT_TERTIARY),
+                ft.Text("  3. For each section, enable these FIELDS:", size=11, color=Colors.TEXT_TERTIARY),
+                ft.Text("     • Trades/Closed Lots: Cost Basis, Symbol, Quantity, Trade Date,", size=10, color=Colors.TEXT_TERTIARY),
+                ft.Text("       Open Date Time, Trade Price, Buy/Sell, Realized P/L", size=10, color=Colors.TEXT_TERTIARY),
+                ft.Text("     • Transfers: All fields (default is fine)", size=10, color=Colors.TEXT_TERTIARY),
+                ft.Text("     • Open Positions: All fields (default is fine)", size=10, color=Colors.TEXT_TERTIARY),
                 ft.Text("  4. Under 'Symbols': Leave blank or enter 'IBM' to filter", size=11, color=Colors.TEXT_TERTIARY),
                 ft.Container(height=8),
                 ft.Text("  5. Under 'Delivery Configuration':", size=11, color=Colors.TEXT_TERTIARY),

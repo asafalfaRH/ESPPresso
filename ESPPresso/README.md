@@ -141,18 +141,80 @@ Plan share sales with estimated tax calculations.
 
 ## 🔧 IBKR Flex Query Setup
 
-To enable automatic transfer matching, you need to create a Flex Query in IBKR:
+To enable automatic transfer matching and cost basis validation, you need to create a Flex Query in IBKR:
 
-1. Login to **IBKR Client Portal**
+### Step 1: Create a New Flex Query
+
+1. Login to **IBKR Client Portal** (portal.interactivebrokers.com)
 2. Go to **Performance & Reports** → **Flex Queries**
 3. Click **Create** → **Activity Flex Query**
-4. Configure:
-   - **Query Name**: ESPPresso Transfers
-   - **Date Period**: Last 365 Calendar Days (or custom range)
-   - **Sections**: Enable **Transfers** (TransferLot)
-5. Save and note the **Query ID**
-6. Go to **Flex Web Service** → Generate **Flex Token**
-7. Enter both in ESPPresso Settings
+
+### Step 2: Configure Query Settings
+
+| Setting | Value |
+|---------|-------|
+| Query Name | `IBM ESPP Cost Basis` (or any name) |
+| Date Format | `yyyyMMdd` |
+| Date Period | Last 365 Calendar Days (or longer) |
+
+### Step 3: Enable Required Sections (CRITICAL!)
+
+Scroll down to **Sections** and enable the following:
+
+#### 📦 Transfers Section
+| Checkbox | Required |
+|----------|----------|
+| ☑️ Transfers | Yes |
+| ☑️ **Transfer Lot** | **Yes (IMPORTANT!)** |
+
+#### 📊 Trades Section (for Cost Basis)
+| Checkbox | Required |
+|----------|----------|
+| ☑️ Execution | Yes |
+| ☑️ **Closed Lots** | **Yes (CRITICAL!)** |
+| ☑️ Wash Sales | Yes |
+
+**Fields to enable in Trades/Closed Lots:**
+- Cost Basis, Symbol, Quantity, Trade Date
+- Open Date Time, Trade Price, Buy/Sell, Realized P/L
+
+#### 📈 Positions Section
+| Checkbox | Required |
+|----------|----------|
+| ☑️ Open Positions | Yes (shows current holdings) |
+
+#### 🏢 Corporate Actions Section (for Dividends)
+| Checkbox | Required |
+|----------|----------|
+| ☑️ Detail | Yes |
+| ☑️ Closed Lots | Yes |
+
+### Step 4: Delivery Configuration
+
+| Setting | Value |
+|---------|-------|
+| Format | XML |
+| Include Header | Yes |
+| Include Trailer | Yes |
+
+### Step 5: Save and Note Query ID
+
+1. Click **Save** at the bottom
+2. **Note the Query ID** (6-digit number shown after saving)
+
+### Step 6: Generate Flex Token
+
+1. On the Flex Queries page, click the gear icon (⚙️)
+2. Click **Configure Flex Web Service**
+3. Toggle **Enable Flex Web Service** to ON
+4. Click **Generate Token**
+5. ⚠️ **Copy the token immediately!** (shown only once)
+
+### Step 7: Enter in ESPPresso Settings
+
+1. Open ESPPresso → **Settings** tab
+2. Enter: Account ID, Flex Token, Query ID
+3. Click **Save Settings**
 
 ---
 
