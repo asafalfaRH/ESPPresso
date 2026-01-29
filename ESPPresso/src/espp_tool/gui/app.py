@@ -97,9 +97,37 @@ class ESPPApp:
         self.log_level = 1
         self.log_level_names = ["DEBUG", "INFO", "WARNING", "ERROR"]
         
+        # Update lock to prevent race conditions during UI updates
+        self._update_lock = False
+        
         # Load saved data
         self._load_calc2_data()
         self._load_ibkr_settings()
+    
+    def _safe_update(self):
+        """
+        Safely update the page, handling Flet's internal race conditions.
+        
+        This wraps page.update() in a try/except to handle the 
+        'dictionary changed size during iteration' error that can occur
+        when lifecycle events fire during UI updates.
+        """
+        if self._update_lock:
+            return  # Skip if already updating
+        
+        try:
+            self._update_lock = True
+            if self.page:
+                self.page.update()  # Call the actual Flet update
+        except RuntimeError as e:
+            # Handle Flet's internal race condition gracefully
+            if "dictionary changed size during iteration" in str(e):
+                # This is a known Flet bug - ignore and retry on next update
+                pass
+            else:
+                raise
+        finally:
+            self._update_lock = False
     
     def main(self, page: ft.Page):
         """Main entry point called by Flet"""
@@ -187,7 +215,7 @@ class ESPPApp:
                 # Refresh sync screen if visible
                 if self.current_screen_index == 0 and self.page and self.content_area:
                     self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO)
-                    self.page.update()
+                    self._safe_update()
             except Exception as e:
                 pass  # UI not ready yet, ignore
         
@@ -211,7 +239,7 @@ class ESPPApp:
                 if self.sell_screen:
                     self.sell_screen.update_ibm_price(val)
                 self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO)
-                self.page.update()
+                self._safe_update()
         except ValueError:
             pass  # Invalid input, ignore
     
@@ -239,7 +267,7 @@ class ESPPApp:
                         self.sell_screen.update_ibm_price(val)
                     self.page.close(dialog)
                     self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO)
-                    self.page.update()
+                    self._safe_update()
             except ValueError:
                 pass
         
@@ -319,7 +347,7 @@ class ESPPApp:
         # Reset the sell screen so it reloads with demo data
         self.sell_screen = None
         
-        self.page.update()
+        self._safe_update()
         
         # Run IBKR validation (demo mode will generate fake results)
         if self._is_ibkr_configured():
@@ -352,7 +380,7 @@ class ESPPApp:
         # Reset the sell screen
         self.sell_screen = None
         
-        self.page.update()
+        self._safe_update()
     
     def _build_layout(self):
         """Build the main layout"""
@@ -538,7 +566,7 @@ class ESPPApp:
         screen_names = ["Sync", "Calculator", "Sell", "Settings"]
         self._log(f"Switched to {screen_names[index]}", "info")
         
-        self.page.update()
+        self._safe_update()
     
     # =========================================================================
     # SYNC SCREEN
@@ -1107,13 +1135,13 @@ class ESPPApp:
             if self.history_page > 0:
                 self.history_page -= 1
                 self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                self.page.update()
+                self._safe_update()
         
         def on_next(e):
             if self.history_page < total_pages - 1:
                 self.history_page += 1
                 self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                self.page.update()
+                self._safe_update()
         
         pagination = ft.Row([
             ft.TextButton("◀ Prev", disabled=self.history_page == 0, on_click=on_prev),
@@ -1215,9 +1243,13 @@ class ESPPApp:
                 ], spacing=2, width=100)
                 status_widget.tooltip = f"Wrong cost basis!\nIBKR: ${ibkr_cost:.2f}\nCorrect: ${correct_cost:.2f}\nDelta: {delta_str}\nClick 📋 to copy correct value"
             elif status == 'dividend':
-                # Dividend lot - no EQ match, IBKR FMV is authoritative
+                # Dividend lot - small fractional shares, no EQ match, IBKR FMV is authoritative
                 status_widget = ft.Text("💰 Dividend", size=10, color=Colors.TEXT_TERTIARY, width=100)
-                status_widget.tooltip = "Dividend reinvestment (no EquatePlus match)\nIBKR FMV is correct - no action needed"
+                status_widget.tooltip = "Dividend reinvestment (< 1 share)\nIBKR FMV is correct - no action needed"
+            elif status == 'old_espp':
+                # Old ESPP lot - larger quantity but no EQ data (before EquatePlus records)
+                status_widget = ft.Text("📦 Old ESPP", size=10, color=Colors.WARNING, width=100)
+                status_widget.tooltip = "Old ESPP lot (≥ 1 share, no EquatePlus data)\nLikely from before EquatePlus records\nVerify FMV manually if needed"
             else:  # no_fmv or other - non-ESPP shares
                 status_widget = ft.Text("— N/A", size=10, color=Colors.TEXT_TERTIARY, width=100)
                 status_widget.tooltip = "No EquatePlus FMV for this date\n(Likely non-ESPP: direct purchase, DRIP, or older lot)"
@@ -1248,13 +1280,13 @@ class ESPPApp:
             if self.history_page > 0:
                 self.history_page -= 1
                 self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                self.page.update()
+                self._safe_update()
         
         def on_next(e):
             if self.history_page < total_pages - 1:
                 self.history_page += 1
                 self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
-                self.page.update()
+                self._safe_update()
         
         pagination = ft.Row([
             ft.TextButton("◀ Prev", disabled=self.history_page == 0, on_click=on_prev),
@@ -1266,6 +1298,7 @@ class ESPPApp:
         ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
         wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
         dividend_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'dividend')
+        old_espp_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'old_espp')
         total_delta = sum(lot['delta'] for lot in self.ibkr_lots_validated if lot['delta'] is not None and isinstance(lot['delta'], (int, float)))
         
         # CSV download handler for all lots
@@ -1298,6 +1331,7 @@ class ESPPApp:
                     ft.Text("✅", size=16),
                     ft.Text(f"IBKR Validation: All {ok_count} matched lots have correct cost basis!", size=12, color=Colors.SUCCESS),
                     ft.Text(f"• {dividend_count} dividends", size=12, color=Colors.TEXT_TERTIARY) if dividend_count > 0 else ft.Container(),
+                    ft.Text(f"• {old_espp_count} old ESPP", size=12, color=Colors.WARNING) if old_espp_count > 0 else ft.Container(),
                     ft.Container(expand=True),
                     ft.TextButton(
                         content=ft.Row([ft.Text("📥", size=12), ft.Text("CSV", size=10)], spacing=2),
@@ -1436,7 +1470,7 @@ class ESPPApp:
             # Show popup dialog
             def close_dialog(e):
                 dialog.open = False
-                self.page.update()
+                self._safe_update()
             
             dialog = ft.AlertDialog(
                 modal=True,
@@ -1464,7 +1498,7 @@ class ESPPApp:
             )
             self.page.overlay.append(dialog)
             dialog.open = True
-            self.page.update()
+            self._safe_update()
             
         except Exception as ex:
             self._log(f"❌ Failed to export CSV: {ex}", "error")
@@ -1474,7 +1508,7 @@ class ESPPApp:
             # Show error dialog
             def close_error_dialog(e):
                 error_dialog.open = False
-                self.page.update()
+                self._safe_update()
             
             error_dialog = ft.AlertDialog(
                 modal=True,
@@ -1486,7 +1520,7 @@ class ESPPApp:
             )
             self.page.overlay.append(error_dialog)
             error_dialog.open = True
-            self.page.update()
+            self._safe_update()
     
     
     def _on_sync_click(self, e):
@@ -1504,12 +1538,12 @@ class ESPPApp:
         sync_button = e.control
         sync_button.disabled = True
         sync_button.content = ft.Text("🔄 Syncing...", color=Colors.TEXT_PRIMARY)
-        self.page.update()
+        self._safe_update()
         
         def update_ui():
             """Force UI update from main thread"""
             try:
-                self.page.update()
+                self._safe_update()
             except:
                 pass
         
@@ -1599,7 +1633,7 @@ class ESPPApp:
                 sync_button.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
                 
                 # Force full page update
-                self.page.update()
+                self._safe_update()
                 
                 # Run IBKR validation if configured
                 if self._is_ibkr_configured():
@@ -1628,7 +1662,7 @@ class ESPPApp:
                 # Re-enable button on error
                 sync_button.disabled = False
                 sync_button.content = ft.Text("🔄 Start Sync", color=Colors.TEXT_PRIMARY)
-                self.page.update()
+                self._safe_update()
         
         # Run in background thread
         thread = threading.Thread(target=run_sync, daemon=True)
@@ -1843,7 +1877,7 @@ class ESPPApp:
             self.calc_fmv_display.value = "FMV: —"
             self.calc_cost_display.value = "$0.00"
         
-        self.page.update()
+        self._safe_update()
     
     def _on_copy_click(self, e):
         """Copy result to clipboard"""
@@ -2142,15 +2176,27 @@ class ESPPApp:
                         'matched_eq_date': eq_date_str,
                     })
                 else:
-                    # No price match - this is a DIVIDEND or old lot without EQ data
-                    # For dividends, IBKR's cost basis IS the correct FMV (no adjustment needed)
+                    # No price match - distinguish between DIVIDEND and OLD ESPP
+                    # Key insight: Dividends are typically small fractional shares (< 1 share)
+                    # Old ESPP lots (before EquatePlus data) are typically >= 1 share
                     unmatched_count += 1
                     
-                    # Use IBKR's FMV directly - it's authoritative for dividends
+                    # Use IBKR's FMV directly - it's authoritative when no EQ match
                     correct_cost = ibkr_lot.cost_basis  # Already correct
-                    delta = 0.0  # No delta for dividends
+                    delta = 0.0  # No delta when no EQ match
                     
-                    self._log(f"   💰 {date_str}: No EQ match (dividend/old) - using IBKR FMV ${ibkr_fmv:.2f}", "info")
+                    # Determine if this is a dividend or old ESPP lot based on quantity
+                    # Threshold: 1 share - dividends are typically fractional reinvestments
+                    is_dividend = float(ibkr_lot.quantity) < 1.0
+                    
+                    if is_dividend:
+                        status = 'dividend'
+                        match_type = 'dividend'
+                        self._log(f"   💰 {date_str}: Dividend ({float(ibkr_lot.quantity):.4f} shares) - IBKR FMV ${ibkr_fmv:.2f}", "info")
+                    else:
+                        status = 'old_espp'
+                        match_type = 'old_espp'
+                        self._log(f"   📦 {date_str}: Old ESPP ({float(ibkr_lot.quantity):.4f} shares, no EQ data) - IBKR FMV ${ibkr_fmv:.2f}", "info")
                     
                     self.ibkr_lots_validated.append({
                         'date': acq_date,
@@ -2158,12 +2204,12 @@ class ESPPApp:
                         'quantity': float(ibkr_lot.quantity),
                         'ibkr_cost': float(ibkr_lot.cost_basis),
                         'ibkr_cost_per_share': float(ibkr_lot.cost_per_share),
-                        'fmv': float(ibkr_fmv),  # Use IBKR's FMV for dividends
+                        'fmv': float(ibkr_fmv),  # Use IBKR's FMV when no EQ match
                         'correct_cost': float(correct_cost),
                         'delta': delta,
-                        'status': 'dividend',  # New status for dividends
+                        'status': status,
                         'matched': False,
-                        'match_type': 'dividend',
+                        'match_type': match_type,
                     })
             
             # Sort by date descending (newest first)
@@ -2219,9 +2265,12 @@ class ESPPApp:
             ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
             wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
             dividend_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'dividend')
+            old_espp_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'old_espp')
             
             if dividend_count > 0:
-                self._log(f"💰 {dividend_count} lots identified as dividends/old (no EQ match, using IBKR FMV)", "info")
+                self._log(f"💰 {dividend_count} lots identified as dividends (< 1 share, IBKR FMV correct)", "info")
+            if old_espp_count > 0:
+                self._log(f"📦 {old_espp_count} lots identified as old ESPP (≥ 1 share, no EQ data - verify FMV manually)", "warning")
             
             self._log("", "info")
             if wrong_count > 0:
@@ -2258,6 +2307,7 @@ class ESPPApp:
                 'ok': ok_count,
                 'wrong': wrong_count,
                 'dividend': dividend_count,
+                'old_espp': old_espp_count,
                 'missing': 0,
                 'matched': matched_count,
                 'unmatched': unmatched_count,
@@ -2605,6 +2655,7 @@ class ESPPApp:
             'ok': matched_count,  # In demo, all matched are OK
             'wrong': 0,
             'dividend': unmatched_count,  # Unmatched treated as dividend for demo
+            'old_espp': 0,  # Demo doesn't have old ESPP lots
             'missing': 0,
             'matched': matched_count,
             'unmatched': unmatched_count,
@@ -2756,7 +2807,7 @@ class ESPPApp:
             # Show popup dialog
             def close_dialog(e):
                 dialog.open = False
-                self.page.update()
+                self._safe_update()
             
             dialog = ft.AlertDialog(
                 modal=True,
@@ -2785,7 +2836,7 @@ class ESPPApp:
             )
             self.page.overlay.append(dialog)
             dialog.open = True
-            self.page.update()
+            self._safe_update()
                 
         except Exception as e:
             self._log(f"❌ Failed to generate CSV: {str(e)}", "error")
@@ -2795,7 +2846,7 @@ class ESPPApp:
             # Show error dialog
             def close_error_dialog(e):
                 error_dialog.open = False
-                self.page.update()
+                self._safe_update()
             
             error_dialog = ft.AlertDialog(
                 modal=True,
@@ -2807,7 +2858,7 @@ class ESPPApp:
             )
             self.page.overlay.append(error_dialog)
             error_dialog.open = True
-            self.page.update()
+            self._safe_update()
     
     def _run_ibkr_validation(self):
         """Run IBKR validation in background (wrapper for async method)"""
@@ -2836,7 +2887,7 @@ class ESPPApp:
                 
                 new_screen = self._build_sync_screen()
                 self.content_area.content = ft.Column([new_screen], scroll=ft.ScrollMode.AUTO)
-                self.page.update()
+                self._safe_update()
                 
                 self._log("✅ UI refresh complete!", "success")
             except Exception as ui_ex:
@@ -3168,14 +3219,14 @@ class ESPPApp:
         """Refresh lots display"""
         self._rebuild_calc2_lots(acq_dates)
         if self.page:
-            self.page.update()
+            self._safe_update()
     
     def _add_calc2_lot(self, acq_dates: list):
         """Add a new lot entry"""
         self.calc2_lots.append({'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0})
         self._rebuild_calc2_lots(acq_dates)
         if self.page:
-            self.page.update()
+            self._safe_update()
     
     def _copy_calc2_lot(self, index: int):
         """Copy lot total cost to clipboard"""
@@ -3206,7 +3257,7 @@ class ESPPApp:
             self.calc2_lots = [{'acq_date': '', 'quantity': '', 'fmv': 0, 'total': 0}]
             # Refresh screen
             self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO)
-            self.page.update()
+            self._safe_update()
         else:
             self._log("Please enter a transfer date", "warning")
     
@@ -3259,7 +3310,7 @@ class ESPPApp:
         
         # Refresh screen
         self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO)
-        self.page.update()
+        self._safe_update()
     
     def _show_completed_details(self, index: int):
         """Show details dialog for a completed transfer date"""
@@ -3301,16 +3352,16 @@ class ESPPApp:
         
         def close_dialog(e):
             dialog.open = False
-            self.page.update()
+            self._safe_update()
         
         def on_edit(e):
             dialog.open = False
-            self.page.update()
+            self._safe_update()
             self._edit_completed_date(index)
         
         def on_delete(e):
             dialog.open = False
-            self.page.update()
+            self._safe_update()
             self._delete_completed_date(index)
         
         dialog = ft.AlertDialog(
@@ -3354,7 +3405,7 @@ class ESPPApp:
         
         self.page.overlay.append(dialog)
         dialog.open = True
-        self.page.update()
+        self._safe_update()
     
     def _edit_completed_date(self, index: int):
         """Load completed date back into the editor for modification"""
@@ -3387,7 +3438,7 @@ class ESPPApp:
         
         # Refresh screen
         self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO)
-        self.page.update()
+        self._safe_update()
     
     def _delete_completed_date(self, index: int):
         """Delete a completed transfer date"""
@@ -3400,7 +3451,7 @@ class ESPPApp:
         # Confirm deletion
         def on_confirm(e):
             confirm_dialog.open = False
-            self.page.update()
+            self._safe_update()
             
             # Delete the item
             del self.calc2_completed_dates[index]
@@ -3410,11 +3461,11 @@ class ESPPApp:
             
             # Refresh screen
             self.content_area.content = ft.Column([self._build_calculator2_screen()], scroll=ft.ScrollMode.AUTO)
-            self.page.update()
+            self._safe_update()
         
         def on_cancel(e):
             confirm_dialog.open = False
-            self.page.update()
+            self._safe_update()
         
         confirm_dialog = ft.AlertDialog(
             modal=True,
@@ -3433,7 +3484,7 @@ class ESPPApp:
         
         self.page.overlay.append(confirm_dialog)
         confirm_dialog.open = True
-        self.page.update()
+        self._safe_update()
     
     # =========================================================================
     # SELL SCREEN (Sale Calculator)
@@ -3781,7 +3832,7 @@ class ESPPApp:
         def toggle_setup(e):
             setup_content.visible = not setup_content.visible
             e.control.content.value = "▼ Hide Full Setup Guide" if setup_content.visible else "📖 Show Full Setup Guide (Complete Step-by-Step Instructions) ▶"
-            self.page.update()
+            self._safe_update()
         
         setup_instructions = ft.Column([
             ft.TextButton(
