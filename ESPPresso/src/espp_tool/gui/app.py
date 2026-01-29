@@ -1420,12 +1420,73 @@ class ESPPApp:
                         lot.get('match_type', ''),
                     ])
             
-            self._log(f"✅ Exported {len(self.ibkr_lots_validated)} lots to {display_path}/{filename}", "success")
+            # Log to activity log
+            full_path = f"{display_path}/{filename}"
+            self._log(f"✅ Exported {len(self.ibkr_lots_validated)} lots to {full_path}", "success")
+            
+            # Determine environment type for display
+            if "/mnt/c" in str(output_dir):
+                env_type = "WSL (Windows)"
+                # Convert to Windows path for display
+                windows_path = f"{display_path}\\{filename}"
+            else:
+                env_type = "Linux"
+                windows_path = full_path
+            
+            # Show popup dialog
+            def close_dialog(e):
+                dialog.open = False
+                self.page.update()
+            
+            dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("✅ CSV Exported Successfully!", color=Colors.SUCCESS),
+                content=ft.Container(
+                    content=ft.Column([
+                        ft.Text(f"Environment: {env_type}", size=12, color=Colors.TEXT_SECONDARY),
+                        ft.Container(height=8),
+                        ft.Text("File saved to:", size=12, color=Colors.TEXT_SECONDARY),
+                        ft.Container(
+                            content=ft.Text(windows_path, size=11, color=Colors.TEXT_PRIMARY, selectable=True),
+                            bgcolor=Colors.BG_ELEVATED,
+                            padding=ft.padding.all(10),
+                            border_radius=6,
+                        ),
+                        ft.Container(height=8),
+                        ft.Text(f"Total lots exported: {len(self.ibkr_lots_validated)}", size=12, color=Colors.TEXT_TERTIARY),
+                    ], spacing=4, tight=True),
+                    width=450,
+                ),
+                actions=[
+                    ft.TextButton("OK", on_click=close_dialog),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
+            )
+            self.page.overlay.append(dialog)
+            dialog.open = True
+            self.page.update()
             
         except Exception as ex:
             self._log(f"❌ Failed to export CSV: {ex}", "error")
             import traceback
             traceback.print_exc()
+            
+            # Show error dialog
+            def close_error_dialog(e):
+                error_dialog.open = False
+                self.page.update()
+            
+            error_dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("❌ Export Failed", color=Colors.ERROR),
+                content=ft.Text(f"Error: {ex}", size=12, color=Colors.TEXT_SECONDARY),
+                actions=[
+                    ft.TextButton("OK", on_click=close_error_dialog),
+                ],
+            )
+            self.page.overlay.append(error_dialog)
+            error_dialog.open = True
+            self.page.update()
     
     
     def _on_sync_click(self, e):
@@ -2675,33 +2736,78 @@ class ESPPApp:
             self._log(f"📄 File: {filename}", "info")
             self._log(f"📁 Location: {display_path}", "info")
             
+            # Determine environment type for display
             if location_type == "wsl":
+                env_type = "WSL (Windows)"
+                full_path = f"{display_path}\\{filename}"
                 self._log(f"💡 Open Windows File Explorer → Downloads folder", "info")
             elif location_type == "linux":
+                env_type = "Linux"
+                full_path = f"{display_path}/{filename}"
                 self._log(f"💡 Open your file manager → Downloads folder", "info")
             else:
+                env_type = "Local"
+                full_path = f"{display_path}/{filename}"
                 self._log(f"💡 File saved in application data folder", "info")
             
             self._log(f"📊 Contains {len(matched_lots)} lots for transfer {transfer_date_str}", "info")
             self._log(f"═══════════════════════════════════════════════════════", "success")
             
-            # Show snackbar notification
-            snack_msg = f"✅ CSV saved to Downloads: {filename}"
-            if location_type == "wsl":
-                snack_msg = f"✅ CSV saved to Windows Downloads: {filename}"
+            # Show popup dialog
+            def close_dialog(e):
+                dialog.open = False
+                self.page.update()
             
-            self.page.snack_bar = ft.SnackBar(
-                content=ft.Text(snack_msg),
-                action="OK",
-                duration=5000,
+            dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("✅ CSV Exported Successfully!", color=Colors.SUCCESS),
+                content=ft.Container(
+                    content=ft.Column([
+                        ft.Text(f"Environment: {env_type}", size=12, color=Colors.TEXT_SECONDARY),
+                        ft.Container(height=8),
+                        ft.Text("File saved to:", size=12, color=Colors.TEXT_SECONDARY),
+                        ft.Container(
+                            content=ft.Text(full_path, size=11, color=Colors.TEXT_PRIMARY, selectable=True),
+                            bgcolor=Colors.BG_ELEVATED,
+                            padding=ft.padding.all(10),
+                            border_radius=6,
+                        ),
+                        ft.Container(height=8),
+                        ft.Text(f"Transfer date: {transfer_date_str}", size=12, color=Colors.TEXT_TERTIARY),
+                        ft.Text(f"Total lots exported: {len(matched_lots)}", size=12, color=Colors.TEXT_TERTIARY),
+                    ], spacing=4, tight=True),
+                    width=450,
+                ),
+                actions=[
+                    ft.TextButton("OK", on_click=close_dialog),
+                ],
+                actions_alignment=ft.MainAxisAlignment.END,
             )
-            self.page.snack_bar.open = True
+            self.page.overlay.append(dialog)
+            dialog.open = True
             self.page.update()
                 
         except Exception as e:
             self._log(f"❌ Failed to generate CSV: {str(e)}", "error")
             import traceback
             traceback.print_exc()
+            
+            # Show error dialog
+            def close_error_dialog(e):
+                error_dialog.open = False
+                self.page.update()
+            
+            error_dialog = ft.AlertDialog(
+                modal=True,
+                title=ft.Text("❌ Export Failed", color=Colors.ERROR),
+                content=ft.Text(f"Error: {e}", size=12, color=Colors.TEXT_SECONDARY),
+                actions=[
+                    ft.TextButton("OK", on_click=close_error_dialog),
+                ],
+            )
+            self.page.overlay.append(error_dialog)
+            error_dialog.open = True
+            self.page.update()
     
     def _run_ibkr_validation(self):
         """Run IBKR validation in background (wrapper for async method)"""
