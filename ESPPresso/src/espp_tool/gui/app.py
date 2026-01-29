@@ -92,6 +92,11 @@ class ESPPApp:
         self.ibkr_validation_summary = None  # {'total': int, 'ok': int, 'wrong': int, 'missing': int}
         self.ibkr_lots_validated = []  # List of IBKR lots with validation info (source of truth for display)
         
+        # Log level setting: 0=DEBUG, 1=INFO, 2=WARNING, 3=ERROR
+        # Default to INFO (hides DEBUG messages)
+        self.log_level = 1
+        self.log_level_names = ["DEBUG", "INFO", "WARNING", "ERROR"]
+        
         # Load saved data
         self._load_calc2_data()
         self._load_ibkr_settings()
@@ -978,109 +983,77 @@ class ESPPApp:
         )
     
     def _build_sync_results_card(self):
-        """Build the sync results card - shows IBKR transfer groups only"""
+        """Build the sync results card with pagination - shows IBKR lots when available"""
         
-        # Debug logging
-        has_groups = hasattr(self, 'ibkr_transfer_groups')
-        group_count = len(self.ibkr_transfer_groups) if has_groups and self.ibkr_transfer_groups else 0
-        print(f"[DEBUG] _build_sync_results_card: has_groups={has_groups}, group_count={group_count}")
+        # Use IBKR lots as source of truth if available, otherwise fall back to EquatePlus
+        if hasattr(self, 'ibkr_lots_validated') and self.ibkr_lots_validated:
+            # Build portfolio summary + lots table
+            return ft.Column([
+                self._build_portfolio_summary_card(),
+                ft.Container(height=Spacing.MD),
+                self._build_ibkr_lots_table(),
+            ])
+        elif self.sync_data and self.sync_data.calculated_lots:
+            return self._build_equateplus_lots_table()
+        else:
+            return ft.Container()
+    
+    def _build_portfolio_summary_card(self):
+        """Build portfolio summary card showing total holdings and returns"""
         
-        # Use IBKR transfer groups if available (new grouped layout)
-        if hasattr(self, 'ibkr_transfer_groups') and self.ibkr_transfer_groups:
-            try:
-                return self._build_ibkr_lots_table()
-            except Exception as ex:
-                import traceback
-                print(f"[ERROR] Failed to build IBKR lots table: {ex}")
-                traceback.print_exc()
-                # Return error message instead of crashing
-                return ft.Container(
-                    content=ft.Column([
-                        ft.Text("❌ Error displaying Purchase History", size=14, color=Colors.ERROR),
-                        ft.Text(f"Error: {str(ex)}", size=11, color=Colors.TEXT_SECONDARY),
-                        ft.Text("Check terminal for details", size=11, color=Colors.TEXT_TERTIARY),
-                    ]),
-                    bgcolor=Colors.BG_SURFACE,
-                    border_radius=12,
-                    padding=Spacing.LG,
-                )
+        # Use all validated lots - summary rows are already filtered during parsing
+        # (FlexLot.from_xml returns None for rows without acquisition dates)
+        total_shares = sum(lot['quantity'] for lot in self.ibkr_lots_validated)
+        total_ibkr_cost = sum(lot['ibkr_cost'] for lot in self.ibkr_lots_validated)
         
-        # Check if sync is in progress (button shows "Syncing...")
-        is_syncing = hasattr(self, '_sync_in_progress') and self._sync_in_progress
+        # Get current IBM price
+        current_price = self._get_current_ibm_price() or 297.54  # Fallback to recent price
         
-        # Sync data exists and IBKR is configured - validation in progress
-        if self.sync_data and self.sync_data.calculated_lots and self._is_ibkr_configured():
+        # Calculate market value and returns
+        market_value = total_shares * current_price
+        unrealized_gain = market_value - total_ibkr_cost
+        return_pct = (unrealized_gain / total_ibkr_cost * 100) if total_ibkr_cost > 0 else 0
+        
+        # Determine colors based on gain/loss
+        gain_color = Colors.SUCCESS if unrealized_gain >= 0 else Colors.ERROR
+        gain_sign = "+" if unrealized_gain >= 0 else ""
+        
+        # Build summary stats
+        def stat_box(label, value, color=Colors.TEXT_PRIMARY, sublabel=None):
             return ft.Container(
                 content=ft.Column([
-                    ft.Row([
-                        ft.Text("📋", size=24),
-                        ft.Container(width=8),
-                        ft.Column([
-                            ft.Text("Purchase History", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                            ft.Text("IBKR Transfers matched to EquatePlus", size=13, color=Colors.TEXT_SECONDARY),
-                        ], spacing=2),
-                    ]),
-                    ft.Container(height=Spacing.LG),
-                    ft.Column([
-                        ft.ProgressRing(width=30, height=30, stroke_width=3, color=Colors.RED),
-                        ft.Container(height=12),
-                        ft.Text("Matching IBKR transfers...", size=14, color=Colors.TEXT_SECONDARY),
-                        ft.Text("Fetching transfers from IBKR Flex API and matching to EquatePlus lots", size=12, color=Colors.TEXT_TERTIARY),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                ]),
-                bgcolor=Colors.BG_SURFACE,
-                border_radius=12,
-                padding=Spacing.LG,
-                border=ft.border.all(1, Colors.BORDER),
+                    ft.Text(label, size=11, color=Colors.TEXT_TERTIARY),
+                    ft.Text(value, size=18, weight=ft.FontWeight.BOLD, color=color),
+                    ft.Text(sublabel, size=10, color=Colors.TEXT_TERTIARY) if sublabel else ft.Container(),
+                ], spacing=2, horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                padding=Spacing.MD,
+                bgcolor=Colors.BG_ELEVATED,
+                border_radius=8,
+                expand=True,
             )
         
-        # Sync data exists but IBKR not configured
-        if self.sync_data and self.sync_data.calculated_lots:
-            return ft.Container(
-                content=ft.Column([
-                    ft.Row([
-                        ft.Text("📋", size=24),
-                        ft.Container(width=8),
-                        ft.Column([
-                            ft.Text("Purchase History", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                            ft.Text("IBKR Transfers matched to EquatePlus", size=13, color=Colors.TEXT_SECONDARY),
-                        ], spacing=2),
-                    ]),
-                    ft.Container(height=Spacing.LG),
-                    ft.Column([
-                        ft.Text("⚙️", size=48),
-                        ft.Container(height=12),
-                        ft.Text("IBKR not configured", size=14, color=Colors.WARNING),
-                        ft.Text("Go to Settings to configure IBKR Flex API", size=12, color=Colors.TEXT_TERTIARY),
-                        ft.Container(height=8),
-                        ft.Text(f"✓ EquatePlus data loaded: {len(self.sync_data.calculated_lots)} lots", size=11, color=Colors.SUCCESS),
-                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                ]),
-                bgcolor=Colors.BG_SURFACE,
-                border_radius=12,
-                padding=Spacing.LG,
-                border=ft.border.all(1, Colors.BORDER),
-            )
-        
-        # No data at all - show waiting message
         return ft.Container(
             content=ft.Column([
                 ft.Row([
-                    ft.Text("📋", size=24),
-                    ft.Container(width=8),
-                    ft.Column([
-                        ft.Text("Purchase History", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                        ft.Text("IBKR Transfers matched to EquatePlus", size=13, color=Colors.TEXT_SECONDARY),
-                    ], spacing=2),
-                ]),
-                ft.Container(height=Spacing.LG),
-                ft.Column([
-                    ft.Text("📊", size=48),
-                    ft.Container(height=12),
-                    ft.Text("Waiting for data...", size=14, color=Colors.TEXT_SECONDARY),
-                    ft.Container(height=8),
-                    ft.Text("Start sync to see your purchase history", size=12, color=Colors.TEXT_TERTIARY),
-                ], horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Text("📊", size=20),
+                    ft.Text("Portfolio Summary", size=16, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                    ft.Container(expand=True),
+                    ft.Text(f"IBM @ ${current_price:.2f}", size=12, color=Colors.TEXT_SECONDARY),
+                ], spacing=8),
+                ft.Container(height=Spacing.MD),
+                
+                # Stats row
+                ft.Row([
+                    stat_box("Total Shares", f"{total_shares:.4f}"),
+                    stat_box("Cost Basis (IBKR)", f"${total_ibkr_cost:,.2f}"),
+                    stat_box("Market Value", f"${market_value:,.2f}", Colors.TEXT_PRIMARY),
+                    stat_box(
+                        "Unrealized Gain/Loss", 
+                        f"{gain_sign}${abs(unrealized_gain):,.2f}", 
+                        gain_color,
+                        f"{gain_sign}{abs(return_pct):.1f}%"
+                    ),
+                ], spacing=Spacing.SM),
             ]),
             bgcolor=Colors.BG_SURFACE,
             border_radius=12,
@@ -1088,24 +1061,94 @@ class ESPPApp:
             border=ft.border.all(1, Colors.BORDER),
         )
     
-    def _build_ibkr_lots_table(self):
-        """
-        Build table showing IBKR transfers grouped by Year with tabs.
+    def _build_equateplus_lots_table(self):
+        """Build table showing EquatePlus lots (fallback when no IBKR data)"""
+        total_lots = len(self.sync_data.calculated_lots)
+        page_size = 10
+        total_pages = (total_lots + page_size - 1) // page_size
         
-        NEW LAYOUT:
-        [2025] [2026] <- Year tabs
-        📅 Transfer: 2026-01-14 | 4.0000 shares | $1200.29
-        ┌─────────┬──────────┬────────────────┬─────────────┬────────────┬────────┐
-        │ Lot     │ Quantity │ Acq. Date (EQ) │ FMV/Sh (EQ) │ Cost Basis │ Action │
-        ├─────────┼──────────┼────────────────┼─────────────┼────────────┼────────┤
-        │ Lot A   │ 3.2117   │ 2026-01-01     │ $298.87     │ $959.88    │ 📋Copy │
-        │ Lot B   │ 0.7883   │ 2025-12-01     │ $304.96     │ $240.40    │ 📋Copy │
-        └─────────┴──────────┴────────────────┴─────────────┴────────────┴────────┘
-        """
-        if not hasattr(self, 'ibkr_transfer_groups') or not self.ibkr_transfer_groups:
+        # Initialize pagination state if not exists
+        if not hasattr(self, 'history_page'):
+            self.history_page = 0
+        
+        # Calculate current page items
+        start_idx = self.history_page * page_size
+        end_idx = min(start_idx + page_size, total_lots)
+        current_lots = self.sync_data.calculated_lots[start_idx:end_idx]
+        
+        # Build results table
+        rows = []
+        for lot in current_lots:
+            date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
+            qty = float(lot.quantity)
+            fmv = float(lot.fmv)
+            total_fmv = qty * fmv
+            
+            rows.append(
+                ft.Container(
+                    content=ft.Row([
+                        ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=90),
+                        ft.Text(f"{qty:.4f}", size=11, color=Colors.TEXT_SECONDARY, width=70),
+                        ft.Text(f"${fmv:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=70),
+                        ft.Text(f"${total_fmv:.2f}", size=11, color=Colors.SUCCESS, width=90),
+                    ]),
+                    padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+                )
+            )
+        
+        # Pagination controls
+        def on_prev(e):
+            if self.history_page > 0:
+                self.history_page -= 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        def on_next(e):
+            if self.history_page < total_pages - 1:
+                self.history_page += 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        pagination = ft.Row([
+            ft.TextButton("◀ Prev", disabled=self.history_page == 0, on_click=on_prev),
+            ft.Text(f"Page {self.history_page + 1} of {total_pages}", size=12, color=Colors.TEXT_SECONDARY),
+            ft.TextButton("Next ▶", disabled=self.history_page >= total_pages - 1, on_click=on_next),
+        ], alignment=ft.MainAxisAlignment.CENTER)
+        
+        header = ft.Container(
+            content=ft.Row([
+                ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=90),
+                ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=70),
+                ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=70),
+                ft.Text("Total FMV", size=10, color=Colors.TEXT_TERTIARY, width=90),
+            ]),
+            padding=ft.padding.symmetric(vertical=8, horizontal=10),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=ft.border_radius.only(top_left=8, top_right=8),
+        )
+        
+        return ft.Container(
+            content=ft.Column([
+                ft.Text("EquatePlus Lots (IBKR not configured)", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(height=Spacing.XS),
+                header,
+                ft.Column(rows, spacing=0),
+                ft.Container(height=Spacing.SM),
+                pagination,
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            border_radius=12,
+            padding=Spacing.MD,
+            border=ft.border.all(1, Colors.BORDER),
+        )
+    
+    def _build_ibkr_lots_table(self):
+        """Build table showing IBKR lots with validation status and deltas (price-based matching)"""
+        if not hasattr(self, 'ibkr_lots_validated') or not self.ibkr_lots_validated:
             return ft.Container(
                 content=ft.Column([
-                    ft.Text("📊 No IBKR transfer data available", size=14, color=Colors.TEXT_SECONDARY),
+                    ft.Text("📊 No IBKR data available", size=14, color=Colors.TEXT_SECONDARY),
                     ft.Text("Click 'Start Sync' to fetch data from IBKR", size=12, color=Colors.TEXT_TERTIARY),
                 ]),
                 bgcolor=Colors.BG_SURFACE,
@@ -1113,366 +1156,271 @@ class ESPPApp:
                 padding=Spacing.LG,
             )
         
-        # Build EquatePlus date/FMV lookup for the dropdown options
-        eq_date_fmv_map = {}  # date_str -> {fmv, purchase_price, quantity}
-        if self.sync_data and self.sync_data.calculated_lots:
-            for lot in self.sync_data.calculated_lots:
-                date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date)
-                if date_str not in eq_date_fmv_map:
-                    eq_date_fmv_map[date_str] = {
-                        'fmv': float(lot.fmv),
-                        'purchase_price': float(lot.purchase_price),
-                        'date_obj': lot.acquisition_date,
-                    }
+        total_lots = len(self.ibkr_lots_validated)
+        page_size = 10
+        total_pages = (total_lots + page_size - 1) // page_size
         
-        # Sort dates for dropdown (oldest to newest)
-        available_dates = sorted(eq_date_fmv_map.keys())
+        # Initialize pagination state if not exists
+        if not hasattr(self, 'history_page'):
+            self.history_page = 0
         
-        # Group transfers by year
-        transfers_by_year = {}
-        for group in self.ibkr_transfer_groups:
-            year = group['transfer_date'].year if hasattr(group['transfer_date'], 'year') else int(group['transfer_date_str'][:4])
-            if year not in transfers_by_year:
-                transfers_by_year[year] = []
-            transfers_by_year[year].append(group)
+        # Calculate current page items
+        start_idx = self.history_page * page_size
+        end_idx = min(start_idx + page_size, total_lots)
+        current_lots = self.ibkr_lots_validated[start_idx:end_idx]
         
-        # Sort years (newest first)
-        years = sorted(transfers_by_year.keys(), reverse=True)
-        
-        if not years:
-            return ft.Container(
-                content=ft.Text("No transfer data found", size=14, color=Colors.TEXT_SECONDARY),
-                bgcolor=Colors.BG_SURFACE,
-                border_radius=12,
-                padding=Spacing.LG,
-            )
-        
-        # Copy handler
-        def make_copy_handler(value):
-            def handler(e):
-                self.page.set_clipboard(str(value))
-                self._log(f"📋 Copied ${value} to clipboard", "success")
-            return handler
-        
-        # Build content for each year tab
-        def build_year_content(year):
-            """Build the transfer table for a specific year"""
-            all_rows = []
-            year_groups = transfers_by_year[year]
+        # Build results table - IBKR lots with delta
+        rows = []
+        for lot in current_lots:
+            date_str = lot['date_str']
+            qty = lot['quantity']
+            ibkr_cost = lot['ibkr_cost']
+            ibkr_cost_per_share = lot['ibkr_cost_per_share']
+            fmv = lot['fmv']
+            correct_cost = lot['correct_cost']
+            delta = lot['delta']
+            status = lot['status']
+            matched = lot['matched']
             
-            for group in year_groups:
-                transfer_date_str = group['transfer_date_str']
-                total_qty = group['total_qty']
-                total_cost = group['total_expected_cost']
-                lots = group['lots']
-                matched = group['matched_count']
-                unmatched = group['unmatched_count']
+            # Build status widget with delta
+            if status == 'ok':
+                status_widget = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=100)
+                status_widget.tooltip = "IBKR cost basis matches FMV - no action needed"
+            elif status == 'wrong':
+                delta_str = f"+${delta:.2f}" if delta > 0 else f"-${abs(delta):.2f}"
+                delta_color = Colors.ERROR if delta > 0 else Colors.WARNING
+                correct_value = f"{correct_cost:.2f}"
                 
-                # Transfer date header
-                status_icon = "✅" if unmatched == 0 else "⚠️"
-                status_color = Colors.SUCCESS if unmatched == 0 else Colors.WARNING
-                
-                # Create CSV download handler for this transfer
-                def make_csv_download_handler(transfer_group):
+                def make_copy_handler(value):
+                    async def do_copy():
+                        await self.page.clipboard.set(value)
+                        self._log(f"📋 Copied ${value} to clipboard", "success")
                     def handler(e):
-                        self._download_transfer_csv(transfer_group)
+                        self.page.run_task(do_copy)
                     return handler
                 
-                # CSV download button (only if we have matched lots)
-                csv_button = ft.Container(
-                    content=ft.TextButton(
-                        content=ft.Row([
-                            ft.Text("📥", size=12),
-                            ft.Text("CSV", size=10, color=Colors.TEXT_PRIMARY),
-                        ], spacing=2, tight=True),
-                        on_click=make_csv_download_handler(group),
-                        tooltip="Download CSV for IBKR cost basis upload",
+                status_widget = ft.Row([
+                    ft.Text("❌", size=10),
+                    ft.Text(delta_str, size=9, color=delta_color, weight=ft.FontWeight.BOLD),
+                    ft.TextButton(
+                        content=ft.Text("📋", size=9),
+                        on_click=make_copy_handler(correct_value),
+                        style=ft.ButtonStyle(padding=2),
                     ),
-                    visible=matched > 0,
-                )
-                
-                all_rows.append(
-                    ft.Container(
-                        content=ft.Row([
-                            ft.Text("🗓️", size=14),
-                            ft.Text(f"Transfer: {transfer_date_str}", size=13, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                            ft.Container(expand=True),
-                            ft.Text(f"{total_qty:.4f} shares", size=12, color=Colors.TEXT_SECONDARY),
-                            ft.Text(f"${total_cost:.2f}", size=12, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS),
-                            csv_button,
-                            ft.Text(status_icon, size=12),
-                        ], spacing=10),
-                        bgcolor=Colors.BG_ELEVATED,
-                        padding=ft.padding.symmetric(vertical=10, horizontal=12),
-                        border_radius=ft.border_radius.only(top_left=8, top_right=8),
-                        margin=ft.margin.only(top=12),
-                    )
-                )
-                
-                # Lot header row
-                all_rows.append(
-                    ft.Container(
-                        content=ft.Row([
-                            ft.Text("Lot", size=10, color=Colors.TEXT_TERTIARY, width=55),
-                            ft.Text("Quantity", size=10, color=Colors.TEXT_TERTIARY, width=80),
-                            ft.Text("Acq. Date (Allocation)", size=10, color=Colors.TEXT_TERTIARY, width=180),
-                            ft.Text("FMV/Sh", size=10, color=Colors.TEXT_TERTIARY, width=80),
-                            ft.Text("Cost Basis", size=10, color=Colors.TEXT_TERTIARY, width=100),
-                            ft.Text("Action", size=10, color=Colors.TEXT_TERTIARY, width=120),
-                        ]),
-                        padding=ft.padding.symmetric(vertical=6, horizontal=12),
-                        bgcolor=Colors.BG_DARK,
-                    )
-                )
-                
-                # Individual lot rows (INSIDE the group loop)
-                for i, lot in enumerate(lots):
-                    lot_letter = chr(65 + i)  # A, B, C...
-                    qty = lot['quantity']
-                    acq_date_str = lot['acquisition_date_str']
-                    fmv = lot['fmv']
-                    expected_cost = lot['expected_cost']
-                    status = lot['status']
-                    
-                    # Check for browser verification data
-                    verification_status = lot.get('verification_status')
-                    ibkr_actual_cost = lot.get('ibkr_actual_cost')
-                    cost_delta = lot.get('cost_delta')
-                    
-                    # Create dropdown handler for changing acquisition date
-                    def make_date_change_handler(transfer_group, lot_index, lot_ref):
-                        def handler(e):
-                            selected_date_str = e.control.value
-                            if selected_date_str and selected_date_str in eq_date_fmv_map:
-                                # Update lot data with new acquisition date and FMV
-                                eq_data = eq_date_fmv_map[selected_date_str]
-                                lot_ref['acquisition_date_str'] = selected_date_str
-                                lot_ref['acquisition_date'] = eq_data['date_obj']
-                                lot_ref['fmv'] = eq_data['fmv']
-                                lot_ref['expected_cost'] = lot_ref['quantity'] * eq_data['fmv']
-                                lot_ref['status'] = 'matched'
-                                
-                                # Recalculate transfer group total
-                                transfer_group['total_expected_cost'] = sum(
-                                    l.get('expected_cost', 0) or 0 for l in transfer_group['lots']
-                                )
-                                transfer_group['matched_count'] = sum(
-                                    1 for l in transfer_group['lots'] if l['status'] == 'matched'
-                                )
-                                transfer_group['unmatched_count'] = sum(
-                                    1 for l in transfer_group['lots'] if l['status'] == 'unmatched'
-                                )
-                                
-                                # Recalculate summary
-                                total_matched = sum(g['matched_count'] for g in self.ibkr_transfer_groups)
-                                total_unmatched = sum(g['unmatched_count'] for g in self.ibkr_transfer_groups)
-                                total_expected_cost = sum(g['total_expected_cost'] for g in self.ibkr_transfer_groups)
-                                
-                                if self.ibkr_validation_summary:
-                                    self.ibkr_validation_summary['matched'] = total_matched
-                                    self.ibkr_validation_summary['unmatched'] = total_unmatched
-                                    self.ibkr_validation_summary['total_expected_cost'] = total_expected_cost
-                                
-                                # Log the change
-                                self._log(f"📝 Updated Lot {chr(65 + lot_index)} → {selected_date_str} @ ${eq_data['fmv']:.2f} = ${lot_ref['expected_cost']:.2f}", "info")
-                                
-                                # Rebuild and refresh the screen
-                                new_screen = self._build_sync_screen()
-                                self.content_area.content = ft.Column([new_screen], scroll=ft.ScrollMode.AUTO)
-                                self.page.update()
-                        return handler
-                    
-                    # Build acquisition date widget (dropdown or text)
-                    if available_dates and len(available_dates) > 0:
-                        # Build dropdown options
-                        dropdown_options = []
-                        for date_str in available_dates:
-                            eq_data = eq_date_fmv_map[date_str]
-                            dropdown_options.append(
-                                ft.dropdown.Option(
-                                    key=date_str,
-                                    text=f"{date_str} (${eq_data['fmv']:.2f})"
-                                )
-                            )
-                        
-                        # Determine colors based on status
-                        if verification_status == 'ok':
-                            row_color = Colors.BG_SURFACE
-                            acq_color = Colors.SUCCESS
-                        elif verification_status == 'wrong':
-                            row_color = "#3d1a1a"  # Dark red with opacity
-                            acq_color = Colors.ERROR
-                        elif status == 'matched' and expected_cost:
-                            row_color = Colors.BG_SURFACE
-                            acq_color = Colors.SUCCESS
-                        else:
-                            row_color = Colors.BG_DARK
-                            acq_color = Colors.WARNING
-                        
-                        acq_date_widget = ft.Dropdown(
-                            value=acq_date_str if acq_date_str != 'Unknown' else None,
-                            options=dropdown_options,
-                            width=175,
-                            height=32,
-                            text_size=11,
-                            dense=True,
-                            bgcolor=Colors.BG_DARK,
-                            border_color=acq_color,
-                            focused_border_color=Colors.RED,
-                            hint_text="Select date...",
-                        )
-                        # Attach event handler after creation (Flet 0.80+ compatibility)
-                        acq_date_widget.on_change = make_date_change_handler(group, i, lot)
-                    else:
-                        # No dates available, show text
-                        acq_date_widget = ft.Text(acq_date_str, size=11, color=acq_color)
-                    
-                    # Build action widget based on status
-                    if verification_status == 'ok':
-                        # Verified correct in IBKR
-                        action_widget = ft.Text("✅ Verified", size=10, color=Colors.SUCCESS)
-                    elif verification_status == 'wrong':
-                        # IBKR has wrong cost
-                        delta_str = f"+${cost_delta:.2f}" if cost_delta > 0 else f"-${abs(cost_delta):.2f}"
-                        action_widget = ft.Row([
-                            ft.Text("❌", size=10),
-                            ft.Text(delta_str, size=10, color=Colors.ERROR, weight=ft.FontWeight.BOLD),
-                        ], spacing=2)
-                        action_widget = ft.Tooltip(
-                            content=action_widget,
-                            message=f"IBKR has ${ibkr_actual_cost:.2f}\nExpected: ${expected_cost:.2f}\nDelta: {delta_str}",
-                        )
-                    elif status == 'matched' and expected_cost:
-                        # Not verified yet, show copy button
-                        cost_str = f"{expected_cost:.2f}"
-                        action_widget = ft.TextButton(
-                            content=ft.Row([
-                                ft.Text("📋", size=10),
-                                ft.Text(f"Copy ${cost_str}", size=10, color=Colors.RED),
-                            ], spacing=4),
-                            on_click=make_copy_handler(cost_str),
-                            style=ft.ButtonStyle(padding=4),
-                            tooltip=f"Copy ${cost_str} to clipboard\nUse this as the cost basis in IBKR",
-                        )
-                    else:
-                        action_widget = ft.Text("⚠️ No match", size=10, color=Colors.WARNING)
-                    
-                    all_rows.append(
-                        ft.Container(
-                            content=ft.Row([
-                                ft.Text(f"Lot {lot_letter}", size=11, color=Colors.TEXT_PRIMARY, width=55),
-                                ft.Text(f"{qty:.4f}", size=11, color=Colors.TEXT_SECONDARY, width=80),
-                                ft.Container(content=acq_date_widget, width=180),
-                                ft.Text(f"${fmv:.2f}" if fmv else "—", size=11, color=Colors.TEXT_SECONDARY, width=80),
-                                ft.Text(f"${expected_cost:.2f}" if expected_cost else "—", size=11, weight=ft.FontWeight.BOLD, color=Colors.SUCCESS if expected_cost else Colors.TEXT_TERTIARY, width=100),
-                                ft.Container(content=action_widget, width=120),
-                            ]),
-                            padding=ft.padding.symmetric(vertical=8, horizontal=12),
-                            bgcolor=row_color,
-                            border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
-                        )
-                    )
+                ], spacing=2, width=100)
+                status_widget.tooltip = f"Wrong cost basis!\nIBKR: ${ibkr_cost:.2f}\nCorrect: ${correct_cost:.2f}\nDelta: {delta_str}\nClick 📋 to copy correct value"
+            elif status == 'dividend':
+                # Dividend lot - no EQ match, IBKR FMV is authoritative
+                status_widget = ft.Text("💰 Dividend", size=10, color=Colors.TEXT_TERTIARY, width=100)
+                status_widget.tooltip = "Dividend reinvestment (no EquatePlus match)\nIBKR FMV is correct - no action needed"
+            else:  # no_fmv or other - non-ESPP shares
+                status_widget = ft.Text("— N/A", size=10, color=Colors.TEXT_TERTIARY, width=100)
+                status_widget.tooltip = "No EquatePlus FMV for this date\n(Likely non-ESPP: direct purchase, DRIP, or older lot)"
             
-            return ft.Column(all_rows, spacing=0)
-        
-        # Create tabs for each year (Flet 0.80+ uses TabBar + TabBarView)
-        tab_labels = []  # For TabBar
-        tab_contents = []  # For TabBarView
-        
-        for year in years:
-            year_transfers = transfers_by_year[year]
-            transfer_count = len(year_transfers)
-            total_shares = sum(g['total_qty'] for g in year_transfers)
+            # Show FMV and correct cost only if matched
+            fmv_text = f"${fmv:.2f}" if fmv else "—"
+            correct_text = f"${correct_cost:.2f}" if correct_cost else "—"
+            fmv_color = Colors.TEXT_SECONDARY if matched else Colors.TEXT_TERTIARY
             
-            # Tab label
-            tab_labels.append(
-                ft.Tab(label=f"{year}")
-            )
-            
-            # Tab content - scrollable
-            tab_contents.append(
+            rows.append(
                 ft.Container(
-                    content=ft.Column(
-                        controls=[build_year_content(year)],
-                        scroll=ft.ScrollMode.AUTO,
-                        expand=True,
-                    ),
-                    padding=ft.padding.only(top=Spacing.MD),
-                    expand=True,
+                    content=ft.Row([
+                        ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, width=85),
+                        ft.Text(f"{qty:.4f}", size=11, color=Colors.TEXT_SECONDARY, width=55),
+                        ft.Text(f"${ibkr_cost:.2f}", size=11, color=Colors.TEXT_SECONDARY, width=75),
+                        ft.Text(fmv_text, size=11, color=fmv_color, width=65),
+                        ft.Text(correct_text, size=11, color=Colors.SUCCESS if matched else Colors.TEXT_TERTIARY, width=75),
+                        status_widget,
+                    ]),
+                    padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+                    bgcolor=Colors.BG_SURFACE if matched else Colors.BG_DARK,
                 )
             )
+        
+        # Pagination controls
+        def on_prev(e):
+            if self.history_page > 0:
+                self.history_page -= 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        def on_next(e):
+            if self.history_page < total_pages - 1:
+                self.history_page += 1
+                self.content_area.content = ft.Column([self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True)
+                self.page.update()
+        
+        pagination = ft.Row([
+            ft.TextButton("◀ Prev", disabled=self.history_page == 0, on_click=on_prev),
+            ft.Text(f"Page {self.history_page + 1} of {total_pages}", size=12, color=Colors.TEXT_SECONDARY),
+            ft.TextButton("Next ▶", disabled=self.history_page >= total_pages - 1, on_click=on_next),
+        ], alignment=ft.MainAxisAlignment.CENTER)
         
         # Summary banner
-        summary = self.ibkr_validation_summary or {}
-        total_matched = summary.get('matched', 0)
-        total_unmatched = summary.get('unmatched', 0)
-        total_expected = summary.get('total_expected_cost', 0)
+        ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
+        wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
+        dividend_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'dividend')
+        total_delta = sum(lot['delta'] for lot in self.ibkr_lots_validated if lot['delta'] is not None and isinstance(lot['delta'], (int, float)))
         
-        if total_unmatched > 0:
+        # CSV download handler for all lots
+        def on_csv_download(e):
+            self._download_all_lots_csv()
+        
+        if wrong_count > 0:
+            delta_str = f"+${total_delta:.2f}" if total_delta > 0 else f"-${abs(total_delta):.2f}"
             banner = ft.Container(
                 content=ft.Row([
-                    ft.Text("⚠️", size=16),
-                    ft.Text(f"{total_matched} lots matched", size=12, color=Colors.SUCCESS),
-                    ft.Text(f"• {total_unmatched} unmatched", size=12, color=Colors.WARNING),
-                    ft.Text(f"• Total: ${total_expected:.2f}", size=12, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                    ft.Text("❌", size=16),
+                    ft.Text(f"IBKR Validation: {wrong_count} lots need correction", size=12, color=Colors.ERROR),
+                    ft.Text(f"• Total Delta: {delta_str}", size=12, color=Colors.ERROR, weight=ft.FontWeight.BOLD),
+                    ft.Text(f"• {ok_count} OK", size=12, color=Colors.SUCCESS) if ok_count > 0 else ft.Container(),
+                    ft.Container(expand=True),
+                    ft.TextButton(
+                        content=ft.Row([ft.Text("📥", size=12), ft.Text("CSV", size=10)], spacing=2),
+                        on_click=on_csv_download,
+                        tooltip="Download all lots as CSV",
+                    ),
                 ], spacing=8),
                 bgcolor=Colors.BG_ELEVATED,
                 border_radius=8,
                 padding=ft.padding.all(12),
-                border=ft.border.all(1, Colors.WARNING),
+                border=ft.border.all(1, Colors.ERROR),
             )
-        else:
+        elif ok_count > 0:
             banner = ft.Container(
                 content=ft.Row([
                     ft.Text("✅", size=16),
-                    ft.Text(f"All {total_matched} lots matched!", size=12, color=Colors.SUCCESS),
-                    ft.Text(f"• Total Cost Basis: ${total_expected:.2f}", size=12, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                    ft.Text(f"IBKR Validation: All {ok_count} matched lots have correct cost basis!", size=12, color=Colors.SUCCESS),
+                    ft.Text(f"• {dividend_count} dividends", size=12, color=Colors.TEXT_TERTIARY) if dividend_count > 0 else ft.Container(),
+                    ft.Container(expand=True),
+                    ft.TextButton(
+                        content=ft.Row([ft.Text("📥", size=12), ft.Text("CSV", size=10)], spacing=2),
+                        on_click=on_csv_download,
+                        tooltip="Download all lots as CSV",
+                    ),
                 ], spacing=8),
                 bgcolor=Colors.BG_ELEVATED,
                 border_radius=8,
                 padding=ft.padding.all(12),
                 border=ft.border.all(1, Colors.SUCCESS),
             )
+        else:
+            banner = ft.Container()
+        
+        # Table header for IBKR lots
+        header = ft.Container(
+            content=ft.Row([
+                ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=85),
+                ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=55),
+                ft.Text("IBKR Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
+                ft.Text("Correct", size=10, color=Colors.TEXT_TERTIARY, width=75),
+                ft.Text("Status", size=10, color=Colors.TEXT_TERTIARY, width=100),
+            ]),
+            padding=ft.padding.symmetric(vertical=8, horizontal=10),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=ft.border_radius.only(top_left=8, top_right=8),
+        )
         
         return ft.Container(
             content=ft.Column([
-                ft.Row([
-                    ft.Text("📋", size=24),
-                    ft.Container(width=8),
-                    ft.Column([
-                        ft.Text("Purchase History", size=18, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
-                        ft.Text("IBKR Transfers matched to EquatePlus acquisition dates", size=13, color=Colors.TEXT_SECONDARY),
-                    ], spacing=2),
-                ]),
-                ft.Container(height=Spacing.MD),
                 banner,
+                ft.Container(height=Spacing.SM) if banner.content else ft.Container(),
+                ft.Text("IBKR Lots (Source of Truth)", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(height=Spacing.XS),
+                header,
+                ft.Column(rows, spacing=0),
                 ft.Container(height=Spacing.SM),
-                # Year tabs (Flet 0.80+ structure)
-                ft.Tabs(
-                    length=len(years),
-                    selected_index=0,
-                    animation_duration=200,
-                    content=ft.Column(
-                        controls=[
-                            ft.TabBar(
-                                tabs=tab_labels,
-                            ),
-                            ft.Container(
-                                content=ft.TabBarView(
-                                    controls=tab_contents,
-                                ),
-                                height=600,  # Taller height for more rows visible
-                                expand=True,
-                            ),
-                        ],
-                    ),
-                ),
+                pagination,
             ]),
             bgcolor=Colors.BG_SURFACE,
             border_radius=12,
-            padding=Spacing.LG,
+            padding=Spacing.MD,
             border=ft.border.all(1, Colors.BORDER),
         )
+    
+    def _download_all_lots_csv(self):
+        """Download all IBKR lots as CSV for cost basis reference"""
+        import csv
+        from pathlib import Path
+        from datetime import datetime
+        
+        if not hasattr(self, 'ibkr_lots_validated') or not self.ibkr_lots_validated:
+            self._log("⚠️ No IBKR lots to export", "warning")
+            return
+        
+        try:
+            # Detect environment and find best download location
+            output_dir = None
+            display_path = None
+            
+            # 1. Try WSL Windows Downloads folder
+            if Path("/mnt/c").exists():
+                users_path = Path("/mnt/c/Users")
+                if users_path.exists():
+                    for user_dir in users_path.iterdir():
+                        if user_dir.is_dir() and user_dir.name not in ['Public', 'Default', 'Default User', 'All Users']:
+                            windows_downloads = user_dir / "Downloads"
+                            if windows_downloads.exists():
+                                output_dir = windows_downloads
+                                display_path = f"C:\\Users\\{user_dir.name}\\Downloads"
+                                break
+            
+            # 2. Try Linux ~/Downloads folder
+            if output_dir is None:
+                linux_downloads = Path.home() / "Downloads"
+                if linux_downloads.exists():
+                    output_dir = linux_downloads
+                    display_path = str(linux_downloads)
+            
+            # 3. Fallback to local data folder
+            if output_dir is None:
+                output_dir = Path("data")
+                output_dir.mkdir(exist_ok=True)
+                display_path = str(output_dir.absolute())
+            
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"ibkr_lots_{timestamp}.csv"
+            filepath = output_dir / filename
+            
+            # Write CSV file
+            with open(filepath, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                
+                # Write header
+                writer.writerow([
+                    "Date",
+                    "Quantity",
+                    "IBKR Cost",
+                    "IBKR Cost/Share",
+                    "FMV/Share",
+                    "Correct Cost",
+                    "Delta",
+                    "Status",
+                    "Match Type"
+                ])
+                
+                # Write each lot
+                for lot in self.ibkr_lots_validated:
+                    writer.writerow([
+                        lot['date_str'],
+                        f"{lot['quantity']:.4f}",
+                        f"{lot['ibkr_cost']:.2f}",
+                        f"{lot['ibkr_cost_per_share']:.2f}",
+                        f"{lot['fmv']:.2f}" if lot['fmv'] else "",
+                        f"{lot['correct_cost']:.2f}" if lot['correct_cost'] else "",
+                        f"{lot['delta']:.2f}" if lot['delta'] else "",
+                        lot['status'],
+                        lot.get('match_type', ''),
+                    ])
+            
+            self._log(f"✅ Exported {len(self.ibkr_lots_validated)} lots to {display_path}/{filename}", "success")
+            
+        except Exception as ex:
+            self._log(f"❌ Failed to export CSV: {ex}", "error")
+            import traceback
+            traceback.print_exc()
     
     
     def _on_sync_click(self, e):
@@ -1924,8 +1872,16 @@ class ESPPApp:
         """
         Validate IBKR cost basis against EquatePlus data using Flex API.
         
-        NEW APPROACH: Group by IBKR Transfer Date, then match individual lots
-        to EquatePlus acquisition dates by EXACT QUANTITY matching.
+        PRICE-BASED MATCHING ALGORITHM (from Guy's improvements):
+        Instead of matching by date or quantity, we match by PURCHASE PRICE.
+        This handles:
+        1. Date mismatches (EQ shows 1st of month, IBKR shows end of prev month)
+        2. Partial transfers (same ESPP purchase split into multiple IBKR lots)
+        3. Late transfers (remainder shares transferred months later)
+        4. Dividends (no matching purchase price - use IBKR FMV directly)
+        
+        Method: Calculate expected purchase price from IBKR FMV, find matching EQ purchase
+        Formula: Expected_Price = IBKR_FMV × 0.85 (15% discount)
         """
         from decimal import Decimal
         from datetime import datetime
@@ -1934,7 +1890,8 @@ class ESPPApp:
         
         self.ibkr_validation = {}
         self.ibkr_validation_summary = None
-        self.ibkr_transfer_groups = []  # New: grouped by transfer date
+        self.ibkr_transfer_groups = []  # Keep for UI backward compatibility
+        self.ibkr_lots_validated = []   # New: flat list of validated lots
         
         if not self._is_ibkr_configured():
             return
@@ -1948,20 +1905,24 @@ class ESPPApp:
             return
         
         try:
-            self._log("📡 Connecting to IBKR Flex Web Service...", "info")
+            self._log("🔄 Validating IBKR cost basis...", "info")
+            self._log(f"   Query ID: {self.ibkr_query_id}", "info")
             
             # Create Flex client
             client = IBKRFlexClient(token=self.ibkr_flex_token)
             
-            # Fetch report
+            # Fetch report (may take up to 60 seconds for IBKR to generate)
             self._log("📤 Requesting IBKR Flex report...", "info")
+            self._log("⏳ Waiting for IBKR to generate report (this can take up to 60 sec)...", "info")
             xml_content = await client.get_report(self.ibkr_query_id)
             
             if not xml_content:
-                self._log("⚠️ Could not fetch IBKR data", "warning")
+                self._log("⚠️ Could not fetch IBKR data - check your Flex API settings", "warning")
+                for warning in client.warnings:
+                    self._log(f"   {warning}", "warning")
                 return
             
-            self._log(f"📥 Received IBKR data ({len(xml_content)} bytes)", "info")
+            self._log(f"📥 Received {len(xml_content)} bytes from IBKR", "info")
             
             # Save raw XML for debugging
             try:
@@ -1970,198 +1931,292 @@ class ESPPApp:
                 debug_path.parent.mkdir(exist_ok=True)
                 with open(debug_path, 'w') as f:
                     f.write(xml_content)
-            except:
-                pass
+                self._log(f"   💾 Raw XML saved to: {debug_path}", "info")
+            except Exception as save_ex:
+                self._log(f"   Could not save XML: {save_ex}", "warning")
             
-            # Parse XML to extract TransferLot elements with quantities
-            root = ET.fromstring(xml_content)
+            # Parse IBKR lots (OpenPositions, Lots, Transfers, etc.)
+            ibkr_lots = client.parse_lots(xml_content, symbol="IBM")
+            self._log(f"   Found {len(ibkr_lots)} IBM lots in Flex report", "info")
             
-            # Build transfer groups: transfer_date -> list of {quantity, ...}
-            transfer_lots_by_date = {}  # date_str -> list of quantities
+            # Also try parsing transfers
+            ibkr_transfers = client.parse_transfers(xml_content, symbol="IBM", direction="IN")
+            self._log(f"   Found {len(ibkr_transfers)} IBM incoming transfers", "info")
             
-            for lot_elem in root.findall('.//TransferLot'):
-                symbol = lot_elem.get('symbol', '').upper()
-                direction = lot_elem.get('direction', '').upper()
-                
-                if symbol != 'IBM' or direction != 'IN':
-                    continue
-                
-                date_str = lot_elem.get('date', '')
-                if not date_str:
-                    continue
-                
-                try:
-                    transfer_date = datetime.strptime(date_str, '%Y%m%d').date()
-                    quantity = Decimal(lot_elem.get('quantity', '0'))
-                    
-                    if quantity > 0:
-                        date_key = transfer_date.strftime('%Y-%m-%d')
-                        if date_key not in transfer_lots_by_date:
-                            transfer_lots_by_date[date_key] = []
-                        transfer_lots_by_date[date_key].append({
-                            'quantity': float(quantity),
-                            'transfer_date': transfer_date,
-                        })
-                except Exception as e:
-                    self._log(f"   Parse error: {e}", "warning")
+            # Show debug warnings from parser
+            for warning in client.warnings:
+                if warning.startswith("DEBUG:"):
+                    self._log(f"   {warning}", "debug")  # Use debug level for DEBUG messages
+                else:
+                    self._log(f"   ⚠️ {warning}", "warning")
             
-            self._log(f"📊 Found {len(transfer_lots_by_date)} IBKR transfer dates", "info")
+            # ============================================================
+            # PRICE-BASED MATCHING ALGORITHM
+            # ============================================================
+            # Build lookup by purchase price (rounded to $1 buckets for tolerance)
+            eq_by_price = {}  # price_bucket -> list of {'price': Decimal, 'fmv': Decimal, 'quantity': Decimal, 'date': date}
+            eq_all_purchases = []  # All EQ purchases for fallback search
             
-            if len(transfer_lots_by_date) == 0:
-                self._log("⚠️ No IBKR transfers found in the Flex report", "warning")
-                self._log("💡 Make sure your Flex Query includes Transfer data", "info")
-                return
-            
-            # Build EquatePlus lookup by EXACT quantity (rounded to 4 decimals)
-            # This allows matching IBKR lots to EQ lots by quantity
-            eq_lots = []
             for lot in self.sync_data.calculated_lots:
-                eq_lots.append({
-                    'acquisition_date': lot.acquisition_date,
-                    'acquisition_date_str': lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, 'strftime') else str(lot.acquisition_date),
-                    'quantity': float(lot.quantity),
-                    'quantity_rounded': round(float(lot.quantity), 4),
-                    'fmv': float(lot.fmv),
-                    'purchase_price': float(lot.purchase_price),
-                    'used': False,  # Track if already matched
-                })
-            
-            self._log(f"📊 EquatePlus has {len(eq_lots)} lots", "info")
-            
-            # Process each transfer date group
-            self.ibkr_transfer_groups = []
-            total_matched = 0
-            total_unmatched = 0
-            total_expected_cost = Decimal('0')
-            total_ibkr_cost = Decimal('0')
-            
-            # Process transfers CHRONOLOGICALLY (oldest first) for proper FIFO matching
-            # Then reverse for display (newest first)
-            for transfer_date_str in sorted(transfer_lots_by_date.keys()):
-                ibkr_lots = transfer_lots_by_date[transfer_date_str]
-                transfer_date = datetime.strptime(transfer_date_str, '%Y-%m-%d').date()
+                acq_date = lot.acquisition_date
+                # Get the original purchase price (discounted price)
+                # FMV = purchase_price × 1.176470588, so purchase_price = FMV / 1.176470588
+                purchase_price = Decimal(str(lot.fmv)) / Decimal("1.176470588")
                 
-                group_total_qty = sum(lot['quantity'] for lot in ibkr_lots)
-                group_lots = []
-                group_expected_cost = Decimal('0')
+                lot_info = {
+                    'price': purchase_price.quantize(Decimal("0.01")),
+                    'fmv': Decimal(str(lot.fmv)),
+                    'quantity': Decimal(str(lot.quantity)),
+                    'date': acq_date
+                }
+                eq_all_purchases.append(lot_info)
                 
-                self._log(f"", "info")
-                self._log(f"📅 Transfer {transfer_date_str}: {group_total_qty:.4f} shares ({len(ibkr_lots)} lots)", "info")
-                
-                # Sort IBKR lots by quantity (to match in order)
-                sorted_ibkr_lots = sorted(ibkr_lots, key=lambda x: x['quantity'])
-                
-                for ibkr_lot in sorted_ibkr_lots:
-                    qty = ibkr_lot['quantity']
-                    qty_rounded = round(qty, 4)
-                    
-                    # Find matching EquatePlus lot
-                    # Strategy: Match by exact quantity first, then by partial fit
-                    matched_eq = None
-                    
-                    # 1. Try EXACT quantity match first
-                    for eq_lot in eq_lots:
-                        if not eq_lot['used']:
-                            if abs(eq_lot['quantity_rounded'] - qty_rounded) < 0.01:
-                                if eq_lot['acquisition_date'] <= transfer_date:
-                                    matched_eq = eq_lot
-                                    eq_lot['used'] = True
-                                    break
-                    
-                    # 2. If no exact match, find a lot with REMAINING qty that fits this sub-lot
-                    # This handles partial transfers (e.g., 0.3884 from 6.28610 lot)
-                    if not matched_eq:
-                        # Find lots acquired before transfer with enough remaining
-                        candidates = []
-                        for eq_lot in eq_lots:
-                            if eq_lot['acquisition_date'] <= transfer_date:
-                                remaining = eq_lot.get('remaining', eq_lot['quantity'])
-                                if remaining >= qty - 0.01:
-                                    candidates.append((eq_lot, remaining))
-                        
-                        # Sort by remaining (prefer lots where this qty uses most of remaining)
-                        candidates.sort(key=lambda x: x[1])
-                        
-                        if candidates:
-                            matched_eq = candidates[0][0]
-                            # Deduct from remaining
-                            if 'remaining' not in matched_eq:
-                                matched_eq['remaining'] = matched_eq['quantity']
-                            matched_eq['remaining'] -= qty
-                            if matched_eq['remaining'] < 0.01:
-                                matched_eq['used'] = True
-                    
-                    if matched_eq:
-                        total_matched += 1
-                        expected_cost = Decimal(str(qty)) * Decimal(str(matched_eq['fmv']))
-                        group_expected_cost += expected_cost
-                        total_expected_cost += expected_cost
-                        
-                        self._log(f"   ✅ {qty:.4f} → {matched_eq['acquisition_date_str']} @ ${matched_eq['fmv']:.2f} = ${float(expected_cost):.2f}", "success")
-                        
-                        group_lots.append({
-                            'quantity': qty,
-                            'acquisition_date': matched_eq['acquisition_date'],
-                            'acquisition_date_str': matched_eq['acquisition_date_str'],
-                            'fmv': matched_eq['fmv'],
-                            'expected_cost': float(expected_cost),
-                            'status': 'matched',
-                        })
-                    else:
-                        total_unmatched += 1
-                        self._log(f"   ⚠️ {qty:.4f} → No matching EQ lot found!", "warning")
-                        
-                        group_lots.append({
-                            'quantity': qty,
-                            'acquisition_date': None,
-                            'acquisition_date_str': 'Unknown',
-                            'fmv': None,
-                            'expected_cost': None,
-                            'status': 'unmatched',
-                        })
-                
-                # Add transfer group
-                self.ibkr_transfer_groups.append({
-                    'transfer_date': transfer_date,
-                    'transfer_date_str': transfer_date_str,
-                    'total_qty': group_total_qty,
-                    'lots': group_lots,
-                    'total_expected_cost': float(group_expected_cost),
-                    'matched_count': sum(1 for l in group_lots if l['status'] == 'matched'),
-                    'unmatched_count': sum(1 for l in group_lots if l['status'] == 'unmatched'),
-                })
+                # Store in price bucket (round to nearest $1 for lookup)
+                price_bucket = int(purchase_price)
+                if price_bucket not in eq_by_price:
+                    eq_by_price[price_bucket] = []
+                eq_by_price[price_bucket].append(lot_info)
             
-            # Reverse for display (newest first)
-            self.ibkr_transfer_groups.reverse()
+            self._log(f"   Built price-based lookup with {len(eq_all_purchases)} EQ purchases across {len(eq_by_price)} price buckets", "info")
             
-            # Calculate totals
+            # Helper function to find EQ purchase by expected price
+            def find_eq_by_price(expected_price, tolerance=Decimal("2.0")):
+                """Find EQ purchase that matches the expected price within tolerance"""
+                matches = []
+                # Check nearby price buckets
+                price_bucket = int(expected_price)
+                for bucket in [price_bucket - 1, price_bucket, price_bucket + 1]:
+                    for eq in eq_by_price.get(bucket, []):
+                        diff = abs(eq['price'] - expected_price)
+                        if diff < tolerance:
+                            matches.append((eq, diff))
+                
+                if matches:
+                    # Return best match (smallest price difference)
+                    matches.sort(key=lambda x: x[1])
+                    return matches[0][0], matches[0][1]
+                return None, None
+            
+            # Sum up EquatePlus totals
             total_eq_shares = sum(Decimal(str(lot.quantity)) for lot in self.sync_data.calculated_lots)
             total_eq_fmv_cost = sum(Decimal(str(lot.quantity)) * Decimal(str(lot.fmv)) for lot in self.sync_data.calculated_lots)
             
-            self._log("", "info")
-            self._log("═" * 50, "success")
-            self._log("✅ STEP 2 COMPLETE: IBKR Matching Done!", "success")
-            self._log("═" * 50, "success")
-            self._log(f"📊 Results:", "info")
-            self._log(f"   • {len(self.ibkr_transfer_groups)} transfer dates from IBKR", "info")
-            self._log(f"   • {sum(g['total_qty'] for g in self.ibkr_transfer_groups):.4f} total shares transferred", "info")
-            self._log(f"   • {total_matched} lots matched to EquatePlus acquisition dates", "success")
-            if total_unmatched > 0:
-                self._log(f"   • {total_unmatched} lots could not be matched", "warning")
-            self._log(f"   • Total FMV Cost Basis: ${float(total_expected_cost):,.2f}", "info")
-            self._log("", "info")
-            self._log("👆 See Purchase History for detailed breakdown", "info")
+            # Process each IBKR lot - this is the SOURCE OF TRUTH for display
+            # For each IBKR lot, look up the correct FMV from EquatePlus
+            self.ibkr_lots_validated = []  # Clear and rebuild
+            total_ibkr_shares = Decimal('0')
+            total_ibkr_cost = Decimal('0')
+            total_correct_cost = Decimal('0')
+            total_delta = Decimal('0')
+            matched_count = 0
+            unmatched_count = 0
             
-            # Store summary
+            for ibkr_lot in ibkr_lots:
+                total_ibkr_shares += ibkr_lot.quantity
+                total_ibkr_cost += ibkr_lot.cost_basis
+                
+                acq_date = ibkr_lot.acquisition_date
+                date_str = acq_date.strftime("%Y-%m-%d") if hasattr(acq_date, 'strftime') else str(acq_date)
+                
+                # PRICE-BASED MATCHING
+                # Calculate expected purchase price from IBKR's cost basis (FMV)
+                # Expected_Price = IBKR_FMV × 0.85 (15% ESPP discount)
+                ibkr_fmv = ibkr_lot.cost_per_share  # This is the FMV per share from IBKR
+                expected_price = ibkr_fmv * Decimal("0.85")
+                
+                # Try to find matching EQ purchase by price
+                matched_eq, price_diff = find_eq_by_price(expected_price, tolerance=Decimal("2.0"))
+                
+                if matched_eq:
+                    # ESPP lot - found matching purchase by price
+                    # Use the calculated FMV from EQ (which should match IBKR's FMV)
+                    eq_fmv = matched_eq['fmv']
+                    correct_cost = ibkr_lot.quantity * eq_fmv
+                    delta = float(ibkr_lot.cost_basis) - float(correct_cost)
+                    total_correct_cost += correct_cost
+                    total_delta += Decimal(str(delta))
+                    matched_count += 1
+                    
+                    # Determine status (tolerance of $3 to account for rounding differences)
+                    if abs(delta) < 3.0:
+                        status = 'ok'
+                    else:
+                        status = 'wrong'
+                    
+                    # Log the match details
+                    eq_date_str = matched_eq['date'].strftime("%Y-%m-%d") if hasattr(matched_eq['date'], 'strftime') else str(matched_eq['date'])
+                    if eq_date_str != date_str:
+                        self._log(f"   📦 {date_str}: Matched to EQ {eq_date_str} by price (${expected_price:.2f} ≈ ${matched_eq['price']:.2f})", "info")
+                    
+                    self.ibkr_lots_validated.append({
+                        'date': acq_date,
+                        'date_str': date_str,
+                        'quantity': float(ibkr_lot.quantity),
+                        'ibkr_cost': float(ibkr_lot.cost_basis),
+                        'ibkr_cost_per_share': float(ibkr_lot.cost_per_share),
+                        'fmv': float(eq_fmv),
+                        'correct_cost': float(correct_cost),
+                        'delta': delta,
+                        'status': status,
+                        'matched': True,
+                        'match_type': 'espp',
+                        'matched_eq_date': eq_date_str,
+                    })
+                else:
+                    # No price match - this is a DIVIDEND or old lot without EQ data
+                    # For dividends, IBKR's cost basis IS the correct FMV (no adjustment needed)
+                    unmatched_count += 1
+                    
+                    # Use IBKR's FMV directly - it's authoritative for dividends
+                    correct_cost = ibkr_lot.cost_basis  # Already correct
+                    delta = 0.0  # No delta for dividends
+                    
+                    self._log(f"   💰 {date_str}: No EQ match (dividend/old) - using IBKR FMV ${ibkr_fmv:.2f}", "info")
+                    
+                    self.ibkr_lots_validated.append({
+                        'date': acq_date,
+                        'date_str': date_str,
+                        'quantity': float(ibkr_lot.quantity),
+                        'ibkr_cost': float(ibkr_lot.cost_basis),
+                        'ibkr_cost_per_share': float(ibkr_lot.cost_per_share),
+                        'fmv': float(ibkr_fmv),  # Use IBKR's FMV for dividends
+                        'correct_cost': float(correct_cost),
+                        'delta': delta,
+                        'status': 'dividend',  # New status for dividends
+                        'matched': False,
+                        'match_type': 'dividend',
+                    })
+            
+            # Sort by date descending (newest first)
+            self.ibkr_lots_validated.sort(key=lambda x: x['date'], reverse=True)
+            
+            # ============================================================
+            # BUILD ibkr_transfer_groups FOR UI BACKWARD COMPATIBILITY
+            # ============================================================
+            # Group validated lots by acquisition date (for existing UI)
+            lots_by_date = {}
+            for lot in self.ibkr_lots_validated:
+                date_key = lot['date_str']
+                if date_key not in lots_by_date:
+                    lots_by_date[date_key] = []
+                lots_by_date[date_key].append({
+                    'quantity': lot['quantity'],
+                    'acquisition_date': lot['date'],
+                    'acquisition_date_str': lot['date_str'],
+                    'fmv': lot['fmv'],
+                    'expected_cost': lot['correct_cost'],
+                    'status': 'matched' if lot['status'] in ['ok', 'wrong'] else lot['status'],
+                    'ibkr_cost': lot['ibkr_cost'],
+                    'delta': lot['delta'],
+                    'validation_status': lot['status'],  # ok, wrong, or dividend
+                })
+            
+            # Build transfer groups (one per date)
+            for date_str in sorted(lots_by_date.keys(), reverse=True):
+                lots = lots_by_date[date_str]
+                transfer_date = lots[0]['acquisition_date']
+                
+                matched_in_group = sum(1 for l in lots if l['status'] == 'matched')
+                unmatched_in_group = sum(1 for l in lots if l['status'] != 'matched')
+                
+                self.ibkr_transfer_groups.append({
+                    'transfer_date': transfer_date,
+                    'transfer_date_str': date_str,
+                    'total_qty': sum(l['quantity'] for l in lots),
+                    'lots': lots,
+                    'total_expected_cost': sum(l['expected_cost'] for l in lots),
+                    'matched_count': matched_in_group,
+                    'unmatched_count': unmatched_in_group,
+                })
+            
+            # ============================================================
+            # LOG SUMMARY
+            # ============================================================
+            self._log(f"📊 IBKR: {total_ibkr_shares:.4f} shares, ${total_ibkr_cost:.2f} total cost basis", "info")
+            self._log(f"📊 EquatePlus: {total_eq_shares:.5f} shares, ${total_eq_fmv_cost:.2f} expected FMV cost", "info")
+            self._log(f"📊 Matched {matched_count} IBKR lots to EquatePlus FMV", "info")
+            
+            # Count statuses
+            ok_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'ok')
+            wrong_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'wrong')
+            dividend_count = sum(1 for lot in self.ibkr_lots_validated if lot['status'] == 'dividend')
+            
+            if dividend_count > 0:
+                self._log(f"💰 {dividend_count} lots identified as dividends/old (no EQ match, using IBKR FMV)", "info")
+            
+            self._log("", "info")
+            if wrong_count > 0:
+                self._log(f"❌ COST BASIS ISSUES FOUND in {wrong_count} lots!", "error")
+                self._log(f"   Total delta: ${float(total_delta):.2f}", "error")
+                if total_delta > 0:
+                    self._log(f"   ⚠️ IBKR cost is ${float(total_delta):.2f} HIGHER than FMV - you're OVERPAYING taxes!", "warning")
+                else:
+                    self._log(f"   ⚠️ IBKR cost is ${abs(float(total_delta)):.2f} LOWER than FMV - potential tax issue", "warning")
+            elif ok_count > 0:
+                self._log(f"✅ All {ok_count} matched lots have correct cost basis!", "success")
+            
+            # Populate ibkr_validation dict for backward compatibility with existing UI
+            self.ibkr_validation = {}
+            for lot in self.ibkr_lots_validated:
+                if lot['matched']:
+                    self.ibkr_validation[lot['date_str']] = {
+                        'status': lot['status'],
+                        'ibkr_cost': lot['ibkr_cost'],
+                        'correct_cost': lot['correct_cost'],
+                        'quantity': lot['quantity'],
+                        'fmv': lot['fmv'],
+                        'delta': lot['delta'],
+                    }
+            
+            # Store summary (compatible with both old and new UI)
+            cost_diff = float(total_eq_fmv_cost) - float(total_ibkr_cost)
+            cost_diff_pct = (cost_diff / float(total_eq_fmv_cost) * 100) if total_eq_fmv_cost > 0 else 0
+            
             self.ibkr_validation_summary = {
-                'total_transfers': len(self.ibkr_transfer_groups),
-                'total_lots': total_matched + total_unmatched,
-                'matched': total_matched,
-                'unmatched': total_unmatched,
-                'total_expected_cost': float(total_expected_cost),
+                'total': len(ibkr_lots),  # Total IBKR lots
+                'total_transfers': len(self.ibkr_transfer_groups),  # For UI compatibility
+                'total_lots': matched_count + unmatched_count,
+                'ok': ok_count,
+                'wrong': wrong_count,
+                'dividend': dividend_count,
+                'missing': 0,
+                'matched': matched_count,
+                'unmatched': unmatched_count,
+                'needs_entry': 0,
+                'ibkr_total_shares': float(total_ibkr_shares),
+                'ibkr_total_cost': float(total_ibkr_cost),
                 'eq_total_shares': float(total_eq_shares),
                 'eq_total_fmv_cost': float(total_eq_fmv_cost),
+                'total_expected_cost': float(total_correct_cost),  # For UI compatibility
+                'cost_difference': cost_diff,
+                'cost_difference_pct': cost_diff_pct,
+                'total_delta': float(total_delta),
+                'matched_lots': matched_count,
+                'unmatched_lots': unmatched_count,
             }
+            
+            if wrong_count > 0:
+                self._log(f"📋 {wrong_count} lots have WRONG cost basis - click to see delta and copy correct FMV", "warning")
+            elif ok_count > 0:
+                self._log(f"✅ All {ok_count} lots have correct cost basis!", "success")
+            
+            # Final success message
+            self._log("", "info")
+            self._log("═" * 50, "success")
+            self._log("🎉 SYNC COMPLETE - ALL DATA RETRIEVED!", "success")
+            self._log("═" * 50, "success")
+            self._log("", "info")
+            self._log("✅ EquatePlus data: Synced successfully", "success")
+            self._log("✅ IBKR data: Validated against EquatePlus", "success")
+            if wrong_count == 0 and ok_count > 0:
+                self._log("", "info")
+                self._log("🛡️ YOU ARE SAFE! All cost basis values are correct! =)", "success")
+                self._log("   No action needed - your IBKR cost basis matches FMV.", "info")
+            elif wrong_count > 0:
+                self._log("", "info")
+                self._log(f"⚠️ ACTION NEEDED: {wrong_count} lots need cost basis correction", "warning")
+                self._log("   Click on lots marked ❌ to copy correct values", "info")
+            self._log("", "info")
             
         except Exception as ex:
             self._log(f"⚠️ IBKR validation error: {ex}", "warning")
@@ -2355,6 +2410,7 @@ class ESPPApp:
         
         # Build transfer groups from demo data
         self.ibkr_transfer_groups = []
+        self.ibkr_lots_validated = []  # Also build for new data structure
         
         # Group lots by simulated transfer dates (every 2-3 lots = 1 transfer)
         transfer_date = datetime.now().date() - timedelta(days=180)  # Start 6 months ago
@@ -2397,15 +2453,33 @@ class ESPPApp:
                     expected_cost = None
                     unmatched_count += 1
                 
-                current_transfer_lots.append({
+                lot_data = {
                     'quantity': qty,
                     'acquisition_date': eq_lot.acquisition_date if status == 'matched' else None,
                     'acquisition_date_str': acq_date_str,
                     'fmv': fmv,
                     'expected_cost': expected_cost,
                     'status': status,
-                })
+                    'validation_status': 'ok' if status == 'matched' else 'dividend',  # For UI compatibility
+                }
+                current_transfer_lots.append(lot_data)
                 current_transfer_qty += qty
+                
+                # Also add to flat validated list (for new data structure)
+                demo_ibkr_cost = expected_cost if expected_cost else qty * 200.0  # Fake IBKR cost
+                self.ibkr_lots_validated.append({
+                    'date': eq_lot.acquisition_date,
+                    'date_str': acq_date_str if acq_date_str != 'Unknown' else transfer_date.strftime("%Y-%m-%d"),
+                    'quantity': qty,
+                    'ibkr_cost': demo_ibkr_cost,
+                    'ibkr_cost_per_share': demo_ibkr_cost / qty if qty > 0 else 0,
+                    'fmv': fmv if fmv else 200.0,
+                    'correct_cost': expected_cost if expected_cost else demo_ibkr_cost,
+                    'delta': 0.0 if status == 'matched' else 0.0,
+                    'status': 'ok' if status == 'matched' else 'dividend',
+                    'matched': status == 'matched',
+                    'match_type': 'espp' if status == 'matched' else 'dividend',
+                })
             
             # Every 2-3 lots, create a new transfer group
             if (i + 1) % 2 == 0 or i == len(self.sync_data.calculated_lots) - 1:
@@ -2432,20 +2506,35 @@ class ESPPApp:
         # Reverse for display (newest first)
         self.ibkr_transfer_groups.reverse()
         
-        # Store summary
+        # Store summary (compatible with both old and new UI)
         total_transfers = len(self.ibkr_transfer_groups)
         total_lots = matched_count + unmatched_count
         
         self.ibkr_validation_summary = {
+            'total': total_lots,
             'total_transfers': total_transfers,
             'total_lots': total_lots,
+            'ok': matched_count,  # In demo, all matched are OK
+            'wrong': 0,
+            'dividend': unmatched_count,  # Unmatched treated as dividend for demo
+            'missing': 0,
             'matched': matched_count,
             'unmatched': unmatched_count,
+            'needs_entry': 0,
             'total_expected_cost': total_expected_cost,
+            'ibkr_total_shares': sum(g['total_qty'] for g in self.ibkr_transfer_groups),
+            'ibkr_total_cost': total_expected_cost,
+            'eq_total_shares': sum(float(lot.quantity) for lot in self.sync_data.calculated_lots),
+            'eq_total_fmv_cost': sum(float(lot.quantity) * float(lot.fmv) for lot in self.sync_data.calculated_lots),
+            'cost_difference': 0.0,
+            'cost_difference_pct': 0.0,
+            'total_delta': 0.0,
+            'matched_lots': matched_count,
+            'unmatched_lots': unmatched_count,
         }
         
         # Log results
-        self._log(f"🎭 Demo IBKR Validation: {total_transfers} transfers, {matched_count} lots matched, {unmatched_count} unmatched", "warning")
+        self._log(f"🎭 Demo IBKR Validation: {total_transfers} transfers, {matched_count} lots matched, {unmatched_count} dividends", "warning")
         self._log(f"🎭 Total FMV Cost Basis: ${total_expected_cost:,.2f}", "info")
     
     def _download_transfer_csv(self, transfer_group: dict):
@@ -3259,6 +3348,8 @@ class ESPPApp:
                     content=ft.Column([
                         self._build_ibkr_settings_card(),
                         ft.Container(height=Spacing.MD),
+                        self._build_log_level_card(),
+                        ft.Container(height=Spacing.MD),
                         self._build_about_card(),
                     ]),
                     expand=True,
@@ -3273,6 +3364,57 @@ class ESPPApp:
                 ),
             ], expand=True),
         ], expand=True)
+    
+    def _build_log_level_card(self):
+        """Build log level settings card"""
+        
+        def on_log_level_change(e):
+            level_map = {"DEBUG": 0, "INFO": 1, "WARNING": 2, "ERROR": 3}
+            self.log_level = level_map.get(e.control.value, 1)
+            self._log(f"Log level changed to {e.control.value}", "info")
+        
+        log_level_dropdown = ft.Dropdown(
+            value=self.log_level_names[self.log_level],
+            options=[
+                ft.dropdown.Option("DEBUG", "DEBUG - Show all messages including debug"),
+                ft.dropdown.Option("INFO", "INFO - Normal operation (default)"),
+                ft.dropdown.Option("WARNING", "WARNING - Only warnings and errors"),
+                ft.dropdown.Option("ERROR", "ERROR - Only errors"),
+            ],
+            width=350,
+            bgcolor=Colors.BG_ELEVATED,
+            border_color=Colors.BORDER,
+            focused_border_color=Colors.RED,
+            on_change=on_log_level_change,
+        )
+        
+        return ft.Container(
+            content=ft.Column([
+                ft.Row([
+                    ft.Text("📋", size=20),
+                    ft.Text("Activity Log Settings", size=16, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ], spacing=8),
+                ft.Container(height=Spacing.MD),
+                
+                ft.Text("Log Level", size=12, color=Colors.TEXT_SECONDARY),
+                ft.Container(height=4),
+                log_level_dropdown,
+                ft.Container(height=8),
+                ft.Text(
+                    "Controls how much detail is shown in the Activity Log.\n"
+                    "• DEBUG: Shows all messages including technical details\n"
+                    "• INFO: Normal operation messages (recommended)\n"
+                    "• WARNING: Only important warnings and errors\n"
+                    "• ERROR: Only critical errors",
+                    size=11,
+                    color=Colors.TEXT_TERTIARY,
+                ),
+            ]),
+            bgcolor=Colors.BG_SURFACE,
+            border_radius=12,
+            padding=Spacing.LG,
+            border=ft.border.all(1, Colors.BORDER),
+        )
     
     def _build_ibkr_settings_card(self):
         """Build IBKR settings card with setup instructions"""
@@ -3642,23 +3784,49 @@ class ESPPApp:
     # =========================================================================
     
     def _log(self, message: str, type: str = "info"):
-        """Add log entry with text wrapping and auto-scroll to bottom"""
+        """Add log entry with text wrapping and auto-scroll to bottom
+        
+        Log levels:
+        - debug (0): Detailed debugging info, hidden by default
+        - info (1): General information
+        - success (1): Success messages (same level as info)
+        - warning (2): Warnings
+        - error (3): Errors
+        """
         # Guard: ensure log_column is initialized
         if not self.log_column:
             return
+        
+        # Log level mapping: type -> minimum level to display
+        type_levels = {
+            "debug": 0,    # Only shown when log_level is DEBUG (0)
+            "info": 1,     # Shown for INFO and below
+            "success": 1,  # Shown for INFO and below
+            "warning": 2,  # Shown for WARNING and below
+            "error": 3,    # Always shown
+        }
+        
+        # Check if this message should be displayed based on current log level
+        message_level = type_levels.get(type, 1)  # Default to info level
+        if message_level < self.log_level:
+            return  # Skip this message (log level too low)
             
         colors = {
             "success": Colors.SUCCESS,
             "warning": Colors.WARNING,
             "error": Colors.ERROR,
             "info": Colors.TEXT_SECONDARY,
+            "debug": Colors.TEXT_TERTIARY,  # Dimmer color for debug
         }
         
         timestamp = datetime.now().strftime("%H:%M:%S")
         
+        # Add level prefix for debug messages
+        prefix = "[DEBUG] " if type == "debug" else ""
+        
         # Single line entry with wrapping enabled
         entry = ft.Text(
-            f"[{timestamp}] {message}",
+            f"[{timestamp}] {prefix}{message}",
             size=10,
             color=colors.get(type, Colors.TEXT_SECONDARY),
             selectable=True,

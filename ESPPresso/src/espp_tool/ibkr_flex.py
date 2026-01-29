@@ -39,8 +39,8 @@ class FlexLot:
     currency: str = "USD"
     
     @classmethod
-    def from_xml(cls, element: ET.Element) -> 'FlexLot':
-        """Parse from XML element."""
+    def from_xml(cls, element: ET.Element) -> Optional['FlexLot']:
+        """Parse from XML element. Returns None for summary rows (no acquisition date)."""
         # Try multiple possible date field names
         date_str = None
         for date_field in ['dateAcquired', 'openDateTime', 'acquiredDate', 'acquisitionDate', 'openDate', 'reportDate']:
@@ -60,21 +60,32 @@ class FlexLot:
                 except ValueError:
                     continue
         
-        # If no date found/parsed, use today (for OpenPositions which may not have dates)
+        # If no date found/parsed, skip this element (summary rows have no date)
+        # Summary rows in IBKR Flex have openDateTime="" and represent total position
         if not acq_date:
-            acq_date = date.today()
+            return None
         
         # Try multiple field names for cost basis
-        cost_basis = Decimal(element.get('costBasis') or element.get('costBasisMoney') or '0')
-        cost_per_share = Decimal(element.get('costBasisPerShare') or element.get('costBasisPrice') or '0')
+        # IBKR uses 'cost' in Lot elements, 'costBasis' in other elements
+        cost_basis_str = (element.get('costBasis') or element.get('costBasisMoney') or 
+                          element.get('cost') or '0')
+        cost_basis = abs(Decimal(cost_basis_str))  # Use abs() since sells show negative
+        
+        cost_per_share_str = element.get('costBasisPerShare') or element.get('costBasisPrice') or '0'
+        cost_per_share = Decimal(cost_per_share_str)
         
         # Also try 'position' field for quantity (used in OpenPositions)
         quantity_str = element.get('quantity') or element.get('position') or '0'
+        quantity = abs(Decimal(quantity_str))  # Use abs() since sells show negative
+        
+        # If cost_per_share not available, calculate from cost_basis / quantity
+        if cost_per_share == 0 and quantity > 0 and cost_basis > 0:
+            cost_per_share = cost_basis / quantity
         
         return cls(
             symbol=element.get('symbol', ''),
             acquisition_date=acq_date,
-            quantity=Decimal(quantity_str),
+            quantity=quantity,
             cost_basis=cost_basis,
             cost_per_share=cost_per_share,
             currency=element.get('currency', 'USD'),
@@ -341,6 +352,8 @@ class IBKRFlexClient:
                 './/Lot',
                 './/Trade',
                 './/ChangeInPositionValue',
+                './/Transfer',      # Transfer history (shares moved in/out)
+                './/TransferLot',   # Individual lots within transfers
             ]
             
             # Debug: show what elements exist
@@ -369,7 +382,8 @@ class IBKRFlexClient:
                     if element.get('symbol', '').upper() == symbol.upper():
                         try:
                             lot = FlexLot.from_xml(element)
-                            lots.append(lot)
+                            if lot is not None:  # Skip summary rows (no acquisition date)
+                                lots.append(lot)
                         except Exception as e:
                             self.warnings.append(f"Error parsing lot: {e}")
             
