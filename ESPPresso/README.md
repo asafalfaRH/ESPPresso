@@ -159,35 +159,108 @@ To enable automatic transfer matching and cost basis validation, you need to cre
 
 ### Step 3: Enable Required Sections (CRITICAL!)
 
-Scroll down to **Sections** and enable the following:
+Scroll down to **Sections** and enable the following. Click on each section name to expand and configure options and fields.
+
+---
 
 #### 📦 Transfers Section
-| Checkbox | Required |
-|----------|----------|
-| ☑️ Transfers | Yes |
-| ☑️ **Transfer Lot** | **Yes (IMPORTANT!)** |
+
+**Options to enable:**
+| Option | Enable |
+|--------|--------|
+| Transfer | ☑️ Yes |
+| Lot | ☑️ Yes |
+
+**Fields to enable:**
+| Field | Enable |
+|-------|--------|
+| Symbol | ☑️ |
+| Date | ☑️ |
+| Date/Time | ☑️ |
+| Quantity | ☑️ |
+| Transfer Price | ☑️ |
+| Position Amount | ☑️ |
+| Description | ☑️ |
+| ISIN | ☑️ |
+| Direction | ☑️ |
+| Delivering Broker | ☑️ |
+
+---
 
 #### 📊 Trades Section (for Cost Basis)
-| Checkbox | Required |
-|----------|----------|
-| ☑️ Execution | Yes |
-| ☑️ **Closed Lots** | **Yes (CRITICAL!)** |
-| ☑️ Wash Sales | Yes |
 
-**Fields to enable in Trades/Closed Lots:**
-- Cost Basis, Symbol, Quantity, Trade Date
-- Open Date Time, Trade Price, Buy/Sell, Realized P/L
+**Options to enable:**
+| Option | Enable |
+|--------|--------|
+| Execution | ☑️ Yes |
+| Closed Lots | ☑️ **Yes (CRITICAL!)** |
+| Wash Sales | ☑️ Yes |
 
-#### 📈 Positions Section
-| Checkbox | Required |
-|----------|----------|
-| ☑️ Open Positions | Yes (shows current holdings) |
+**Fields to enable:**
+| Field | Enable |
+|-------|--------|
+| Cost Basis | ☑️ |
+| Symbol | ☑️ |
+| Trade Date | ☑️ |
+| Quantity | ☑️ |
+| Realized P/L | ☑️ |
+| Orig Trade Price | ☑️ |
+| Buy/Sell | ☑️ |
+| Open Date Time | ☑️ |
+
+---
+
+#### 📈 Open Positions Section (for Current Holdings)
+
+**Options to enable:**
+| Option | Enable |
+|--------|--------|
+| Summary | ☑️ Yes |
+| Lot | ☑️ Yes |
+
+**Fields to enable:**
+| Field | Enable |
+|-------|--------|
+| Symbol | ☑️ |
+| ISIN | ☑️ |
+| Quantity | ☑️ |
+| Cost Basis Price | ☑️ |
+| Cost Basis Money | ☑️ |
+| Open Date Time | ☑️ |
+
+---
 
 #### 🏢 Corporate Actions Section (for Dividends)
-| Checkbox | Required |
-|----------|----------|
-| ☑️ Detail | Yes |
-| ☑️ Closed Lots | Yes |
+
+**Options to enable:**
+| Option | Enable |
+|--------|--------|
+| Detail | ☑️ Yes |
+| Closed Lots | ☑️ Yes |
+
+**Fields to enable:**
+| Field | Enable |
+|-------|--------|
+| Symbol | ☑️ |
+| Date/Time | ☑️ |
+| Action Description | ☑️ |
+| Value | ☑️ |
+| Quantity | ☑️ |
+| Cost Basis | ☑️ |
+| Realized P/L | ☑️ |
+
+---
+
+#### 📊 Realized and Unrealized Performance Summary in Base (Optional)
+
+**Fields to enable:**
+| Field | Enable |
+|-------|--------|
+| Asset Class | ☑️ |
+| Symbol | ☑️ |
+| Total Realized and Unrealized P/L | ☑️ |
+
+---
 
 ### Step 4: Delivery Configuration
 
