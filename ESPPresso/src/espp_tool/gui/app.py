@@ -704,61 +704,127 @@ class ESPPApp:
     # SYNC SCREEN
     # =========================================================================
 
-    def _build_sync_screen(self):
-        """Build the sync screen"""
-        # Stats
-        purchases = str(len(self.sync_data.calculated_lots)) if self.sync_data else "—"
-        total_shares = self.sync_data.total_shares if self.sync_data else 0
-        shares = f"{total_shares:.2f}" if self.sync_data else "—"
+    def _calculate_earnings(self, year=None):
+        """Calculate all earnings metrics from calculated_lots, optionally filtered by year."""
+        result = {
+            "purchases": 0, "total_shares": 0.0, "total_paid": 0.0,
+            "total_fmv": 0.0, "market_value": 0.0, "total_gain": 0.0,
+            "discount_benefit": 0.0, "capital_gain": 0.0,
+            "ytd_gain": 0.0, "est_tax": 0.0, "return_pct": 0.0,
+            "has_data": False,
+        }
+        if not self.sync_data or not self.sync_data.calculated_lots:
+            return result
 
-        # Calculate FMV cost basis (sum of FMV × quantity) - for IBKR
-        fmv_cost_basis_num = 0
-        fmv_cost_basis = "—"
-        if self.sync_data and self.sync_data.calculated_lots:
-            fmv_cost_basis_num = sum(
-                float(lot.cost_basis) for lot in self.sync_data.calculated_lots
-            )
-            fmv_cost_basis = f"${fmv_cost_basis_num:,.0f}"
+        lots = self.sync_data.calculated_lots
+        if year is not None:
+            lots = [l for l in lots if hasattr(l.acquisition_date, "year") and l.acquisition_date.year == year]
 
-        # Calculate total paid (sum of discounted price × quantity) - what you actually paid
-        total_paid_num = 0
-        total_paid = "—"
-        if self.sync_data and self.sync_data.calculated_lots:
-            # Discounted price = FMV × 0.85
-            total_paid_num = sum(
-                float(lot.fmv) * 0.85 * float(lot.quantity)
-                for lot in self.sync_data.calculated_lots
-            )
-            total_paid = f"${total_paid_num:,.0f}"
+        if not lots:
+            return result
 
-        # Calculate market value (total shares × current IBM price)
+        result["has_data"] = True
+        result["purchases"] = len(lots)
+
+        for lot in lots:
+            qty = float(lot.quantity)
+            fmv = float(lot.fmv)
+            purchase_price = float(lot.purchase_price)
+            discount_amt = float(lot.discount_amount)
+
+            result["total_shares"] += qty
+            result["total_paid"] += purchase_price * qty
+            result["total_fmv"] += fmv * qty
+            result["discount_benefit"] += discount_amt * qty
+
         current_price = self._get_current_ibm_price()
-        market_value = "—"
-        market_value_num = 0
-        if current_price and total_shares:
-            # Convert Decimal to float for multiplication
-            market_value_num = float(total_shares) * current_price
-            market_value = f"${market_value_num:,.0f}"
+        if current_price and result["total_shares"] > 0:
+            result["market_value"] = result["total_shares"] * current_price
 
-        # Calculate return percentage (based on FMV cost basis)
-        return_pct = "—"
-        return_color = Colors.TEXT_SECONDARY
-        if fmv_cost_basis_num > 0 and market_value_num > 0:
-            gain = market_value_num - fmv_cost_basis_num
-            pct = (gain / fmv_cost_basis_num) * 100
-            if pct >= 0:
-                return_pct = f"+{pct:.1f}%"
-                return_color = Colors.SUCCESS
-            else:
-                return_pct = f"{pct:.1f}%"
-                return_color = Colors.RED
+        result["total_gain"] = result["market_value"] - result["total_paid"]
+        result["capital_gain"] = result["market_value"] - result["total_fmv"]
 
-        # Last sync timestamp
+        if result["total_paid"] > 0:
+            result["return_pct"] = (result["total_gain"] / result["total_paid"]) * 100
+
+        cap_gains_rate = 0.25
+        if result["capital_gain"] > 0:
+            result["est_tax"] = result["capital_gain"] * cap_gains_rate
+
+        # YTD (always current year, regardless of filter)
+        from datetime import datetime as dt
+        current_year = dt.now().year
+        ytd_lots = [l for l in self.sync_data.calculated_lots if hasattr(l.acquisition_date, "year") and l.acquisition_date.year == current_year]
+        if ytd_lots and current_price:
+            ytd_shares = sum(float(l.quantity) for l in ytd_lots)
+            ytd_paid = sum(float(l.purchase_price) * float(l.quantity) for l in ytd_lots)
+            ytd_market = ytd_shares * current_price
+            result["ytd_gain"] = ytd_market - ytd_paid
+
+        return result
+
+    def _build_earnings_summary(self):
+        """Build earnings summary with year selector and 2 rows of stat cards."""
+        if not hasattr(self, "earnings_year_filter"):
+            self.earnings_year_filter = None
+
+        available_years = set()
+        if self.sync_data and self.sync_data.calculated_lots:
+            for lot in self.sync_data.calculated_lots:
+                if hasattr(lot.acquisition_date, "year"):
+                    available_years.add(lot.acquisition_date.year)
+        year_options = sorted(available_years, reverse=True)
+
+        e = self._calculate_earnings(year=self.earnings_year_filter)
+
+        def fmt_dollar(v):
+            if abs(v) >= 1000:
+                return f"${v:,.0f}"
+            return f"${v:,.2f}"
+
+        def fmt_gain(v):
+            sign = "+" if v >= 0 else ""
+            if abs(v) >= 1000:
+                return f"{sign}${v:,.0f}"
+            return f"{sign}${v:,.2f}"
+
+        gain_color = Colors.SUCCESS if e["total_gain"] >= 0 else Colors.RED
+        cap_color = Colors.SUCCESS if e["capital_gain"] >= 0 else Colors.RED
+        ytd_color = Colors.SUCCESS if e["ytd_gain"] >= 0 else Colors.RED
+        return_str = f"+{e['return_pct']:.1f}%" if e["return_pct"] >= 0 else f"{e['return_pct']:.1f}%"
+
+        def on_year_change(ev):
+            val = ev.control.value
+            self.earnings_year_filter = None if val == "all" else int(val)
+            self.content_area.content = ft.Column(
+                [self._build_sync_screen()], scroll=ft.ScrollMode.AUTO
+            )
+            self._safe_update()
+
+        dropdown_items = [ft.dropdown.Option(key="all", text="All Time")]
+        for y in year_options:
+            dropdown_items.append(ft.dropdown.Option(key=str(y), text=str(y)))
+
+        year_selector = ft.Dropdown(
+            options=dropdown_items,
+            value="all" if self.earnings_year_filter is None else str(self.earnings_year_filter),
+            width=120,
+            height=36,
+            text_size=12,
+            content_padding=ft.padding.symmetric(horizontal=8, vertical=4),
+            border_color=Colors.BORDER,
+            bgcolor=Colors.BG_SURFACE,
+            color=Colors.TEXT_PRIMARY,
+        )
+        year_selector.on_select = on_year_change
+
+        filter_label = "All Time" if self.earnings_year_filter is None else str(self.earnings_year_filter)
+
+        # Last sync info
         last_sync = "Never"
         if self.sync_data:
             ts = getattr(self.sync_data, "sync_timestamp", None)
             if ts:
-                # Handle both datetime objects and strings
                 if hasattr(ts, "strftime"):
                     last_sync = ts.strftime("%Y-%m-%d %H:%M")
                 elif isinstance(ts, str):
@@ -767,6 +833,89 @@ class ESPPApp:
                     last_sync = str(ts)[:16]
             else:
                 last_sync = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        total_purchases_all = len(self.sync_data.calculated_lots) if self.sync_data else 0
+
+        if not e["has_data"]:
+            return ft.Column([
+                ft.Row([
+                    ft.Text("📊 Earnings", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                    ft.Container(expand=True),
+                    year_selector,
+                ]),
+                ft.Container(height=Spacing.SM),
+                ft.Text("No data available for selected period", size=12, color=Colors.TEXT_TERTIARY),
+                ft.Container(height=Spacing.SM),
+                ft.Text(f"📋 {total_purchases_all} purchases  •  🕐 Last sync: {last_sync}", size=10, color=Colors.TEXT_TERTIARY),
+            ])
+
+        row1 = ft.Row(
+            [
+                self._stat_card(f"{e['total_shares']:.2f}", "Total Shares", "📈", Colors.SUCCESS),
+                self._stat_card(fmt_dollar(e["total_paid"]), "Total Paid", "💸", Colors.WARNING),
+                self._stat_card(fmt_dollar(e["market_value"]), "Market Value", "💰", Colors.INFO),
+                self._stat_card_colored(
+                    fmt_gain(e["total_gain"]),
+                    f"Total Gain ({return_str})",
+                    "🚀",
+                    gain_color,
+                ),
+            ],
+            spacing=10,
+            wrap=True,
+        )
+
+        row2 = ft.Row(
+            [
+                self._stat_card(
+                    fmt_dollar(e["discount_benefit"]),
+                    "Discount Benefit",
+                    "🏷️",
+                    Colors.WARNING,
+                ),
+                self._stat_card_colored(
+                    fmt_gain(e["capital_gain"]),
+                    "Capital Gain",
+                    "📊",
+                    cap_color,
+                ),
+                self._stat_card_colored(
+                    fmt_gain(e["ytd_gain"]),
+                    "YTD Earnings",
+                    "📅",
+                    ytd_color,
+                ),
+                self._stat_card(
+                    fmt_dollar(e["est_tax"]) if e["est_tax"] > 0 else "—",
+                    "Est. Tax (25%)",
+                    "🏛️",
+                    Colors.RED,
+                ),
+            ],
+            spacing=10,
+            wrap=True,
+        )
+
+        return ft.Column([
+            ft.Row([
+                ft.Text("📊 Earnings", size=14, weight=ft.FontWeight.BOLD, color=Colors.TEXT_PRIMARY),
+                ft.Container(expand=True),
+                year_selector,
+            ]),
+            ft.Container(height=Spacing.SM),
+            row1,
+            ft.Container(height=Spacing.SM),
+            row2,
+            ft.Container(height=Spacing.SM),
+            ft.Text(
+                f"📋 {e['purchases']} purchases ({filter_label})  •  🕐 Last sync: {last_sync}  •  Discount taxed at payroll  •  Capital gains taxed at 25%",
+                size=10,
+                color=Colors.TEXT_TERTIARY,
+            ),
+        ])
+
+    def _build_sync_screen(self):
+        """Build the sync screen"""
 
         # Demo mode indicator
         mode_badge = ft.Container(
@@ -835,28 +984,8 @@ class ESPPApp:
                     ]
                 ),
                 ft.Container(height=Spacing.LG),
-                # Stats row - 7 cards in responsive rows
-                ft.Row(
-                    [
-                        self._stat_card(purchases, "Purchases", "📋", Colors.RED),
-                        self._stat_card(shares, "Total Shares", "📈", Colors.SUCCESS),
-                        self._stat_card(total_paid, "Total Paid", "💸", Colors.WARNING),
-                        self._stat_card(
-                            fmv_cost_basis, "FMV Cost Basis", "💵", Colors.INFO
-                        ),
-                        self._stat_card(
-                            market_value, "Market Value", "💰", Colors.SUCCESS
-                        ),
-                        self._stat_card_colored(
-                            return_pct, "Return", "🚀", return_color
-                        ),
-                        self._stat_card(
-                            last_sync, "Last Sync", "🕐", Colors.TEXT_SECONDARY
-                        ),
-                    ],
-                    spacing=10,
-                    wrap=True,
-                ),
+                # Earnings summary with year selector
+                self._build_earnings_summary(),
                 ft.Container(height=Spacing.LG),
                 # Sync Control on top
                 self._build_sync_control_card(),
@@ -1522,16 +1651,17 @@ class ESPPApp:
 
         # Use IBKR lots as source of truth if available, otherwise fall back to EquatePlus
         if hasattr(self, "ibkr_lots_validated") and self.ibkr_lots_validated:
-            # Build portfolio summary + lots table
-            return ft.Column(
-                [
-                    self._build_portfolio_summary_card(),
-                    ft.Container(height=Spacing.MD),
-                    self._build_ibkr_lots_table(),
-                ]
-            )
+            children = [
+                self._build_portfolio_summary_card(),
+                ft.Container(height=Spacing.MD),
+                self._build_ibkr_lots_table(),
+            ]
+            if self.sync_data and self.sync_data.calculated_lots:
+                children.append(ft.Container(height=Spacing.MD))
+                children.append(self._build_equateplus_purchases_table())
+            return ft.Column(children)
         elif self.sync_data and self.sync_data.calculated_lots:
-            return self._build_equateplus_lots_table()
+            return self._build_equateplus_purchases_table()
         else:
             return ft.Container()
 
@@ -1749,6 +1879,189 @@ class ESPPApp:
                 [
                     ft.Text(
                         "EquatePlus Lots (IBKR not configured)",
+                        size=14,
+                        weight=ft.FontWeight.BOLD,
+                        color=Colors.TEXT_PRIMARY,
+                    ),
+                    ft.Container(height=Spacing.XS),
+                    header,
+                    ft.Column(rows, spacing=0),
+                    ft.Container(height=Spacing.SM),
+                    pagination,
+                ]
+            ),
+            bgcolor=Colors.BG_SURFACE,
+            border_radius=12,
+            padding=Spacing.MD,
+            border=ft.border.all(1, Colors.BORDER),
+        )
+
+    def _build_equateplus_purchases_table(self):
+        """Build comprehensive table showing all EquatePlus ESPP purchases with full details."""
+        if not self.sync_data or not self.sync_data.calculated_lots:
+            return ft.Container()
+
+        lots = self.sync_data.calculated_lots
+
+        purchase_lookup = {}
+        if self.sync_data.purchases:
+            for p in self.sync_data.purchases:
+                key = p.acquisition_date.isoformat() if hasattr(p.acquisition_date, "isoformat") else str(p.acquisition_date)
+                if key not in purchase_lookup:
+                    purchase_lookup[key] = []
+                purchase_lookup[key].append(p)
+
+        total_lots = len(lots)
+        page_size = 10
+        total_pages = max(1, (total_lots + page_size - 1) // page_size)
+
+        if not hasattr(self, "eq_purchases_page"):
+            self.eq_purchases_page = 0
+
+        start_idx = self.eq_purchases_page * page_size
+        end_idx = min(start_idx + page_size, total_lots)
+        current_lots = lots[start_idx:end_idx]
+
+        total_shares = sum(float(l.quantity) for l in lots)
+        total_cost_basis = sum(float(l.cost_basis) for l in lots)
+
+        banner = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Text("📊", size=16),
+                    ft.Text(
+                        f"{total_lots} purchases",
+                        size=12,
+                        color=Colors.INFO,
+                    ),
+                    ft.Text(
+                        f"• {total_shares:.4f} shares",
+                        size=12,
+                        color=Colors.TEXT_SECONDARY,
+                    ),
+                    ft.Text(
+                        f"• Total FMV Cost Basis: ${total_cost_basis:,.2f}",
+                        size=12,
+                        color=Colors.SUCCESS,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                ],
+                spacing=8,
+            ),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=8,
+            padding=ft.padding.all(12),
+            border=ft.border.all(1, Colors.BORDER),
+        )
+
+        rows = []
+        for lot in current_lots:
+            date_str = lot.acquisition_date.strftime("%Y-%m-%d") if hasattr(lot.acquisition_date, "strftime") else str(lot.acquisition_date)
+            qty = float(lot.quantity)
+            purchase_price = float(lot.purchase_price)
+            fmv = float(lot.fmv)
+            cost_basis = float(lot.cost_basis)
+            discount_amt = float(lot.discount_amount)
+            discount_pct = float(lot.discount_percentage)
+
+            status = "—"
+            transacted = "—"
+            remaining = "—"
+            is_archived = False
+
+            matches = purchase_lookup.get(date_str, [])
+            if matches:
+                best = None
+                for m in matches:
+                    if abs(float(m.quantity) - qty) < 0.001:
+                        best = m
+                        break
+                if not best:
+                    best = matches[0]
+                status = best.status or "—"
+                is_archived = status.lower() == "archived"
+                if best.transacted_quantity is not None:
+                    transacted = f"{float(best.transacted_quantity):.4f}"
+                if best.remaining_quantity is not None:
+                    remaining = f"{float(best.remaining_quantity):.4f}"
+
+            status_color = Colors.TEXT_TERTIARY if is_archived else Colors.SUCCESS
+            bg = Colors.BG_DARK if is_archived else Colors.BG_SURFACE
+
+            rows.append(
+                ft.Container(
+                    content=ft.Row(
+                        [
+                            ft.Text(date_str, size=10, color=Colors.TEXT_PRIMARY, width=75),
+                            ft.Text(f"{qty:.4f}", size=10, color=Colors.TEXT_SECONDARY, width=52),
+                            ft.Text(f"${purchase_price:.2f}", size=10, color=Colors.TEXT_SECONDARY, width=58),
+                            ft.Text(f"${fmv:.2f}", size=10, color=Colors.TEXT_SECONDARY, width=55),
+                            ft.Text(f"${cost_basis:.2f}", size=10, color=Colors.SUCCESS, width=65),
+                            ft.Text(f"${discount_amt:.2f}", size=10, color=Colors.WARNING, width=52),
+                            ft.Text(f"{discount_pct:.1f}%", size=10, color=Colors.WARNING, width=40),
+                            ft.Text(status, size=10, color=status_color, width=55),
+                            ft.Text(transacted, size=10, color=Colors.TEXT_TERTIARY, width=52),
+                            ft.Text(remaining, size=10, color=Colors.TEXT_TERTIARY, width=52),
+                        ]
+                    ),
+                    padding=ft.padding.symmetric(vertical=5, horizontal=10),
+                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+                    bgcolor=bg,
+                )
+            )
+
+        def on_prev(e):
+            if self.eq_purchases_page > 0:
+                self.eq_purchases_page -= 1
+                self.content_area.content = ft.Column(
+                    [self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True
+                )
+                self._safe_update()
+
+        def on_next(e):
+            if self.eq_purchases_page < total_pages - 1:
+                self.eq_purchases_page += 1
+                self.content_area.content = ft.Column(
+                    [self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True
+                )
+                self._safe_update()
+
+        pagination = ft.Row(
+            [
+                ft.TextButton("◀ Prev", disabled=self.eq_purchases_page == 0, on_click=on_prev),
+                ft.Text(f"Page {self.eq_purchases_page + 1} of {total_pages}", size=12, color=Colors.TEXT_SECONDARY),
+                ft.TextButton("Next ▶", disabled=self.eq_purchases_page >= total_pages - 1, on_click=on_next),
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+        )
+
+        header = ft.Container(
+            content=ft.Row(
+                [
+                    ft.Text("Date", size=9, color=Colors.TEXT_TERTIARY, width=75),
+                    ft.Text("Qty", size=9, color=Colors.TEXT_TERTIARY, width=52),
+                    ft.Text("Price", size=9, color=Colors.TEXT_TERTIARY, width=58),
+                    ft.Text("FMV/Shr", size=9, color=Colors.TEXT_TERTIARY, width=55),
+                    ft.Text("Cost Basis", size=9, color=Colors.TEXT_TERTIARY, width=65),
+                    ft.Text("Discount", size=9, color=Colors.TEXT_TERTIARY, width=52),
+                    ft.Text("Disc %", size=9, color=Colors.TEXT_TERTIARY, width=40),
+                    ft.Text("Status", size=9, color=Colors.TEXT_TERTIARY, width=55),
+                    ft.Text("Transact", size=9, color=Colors.TEXT_TERTIARY, width=52),
+                    ft.Text("Remain", size=9, color=Colors.TEXT_TERTIARY, width=52),
+                ]
+            ),
+            padding=ft.padding.symmetric(vertical=8, horizontal=10),
+            bgcolor=Colors.BG_ELEVATED,
+            border_radius=ft.border_radius.only(top_left=8, top_right=8),
+        )
+
+        return ft.Container(
+            content=ft.Column(
+                [
+                    banner,
+                    ft.Container(height=Spacing.SM),
+                    ft.Text(
+                        "EquatePlus ESPP Purchases (Computershare)",
                         size=14,
                         weight=ft.FontWeight.BOLD,
                         color=Colors.TEXT_PRIMARY,

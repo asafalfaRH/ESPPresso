@@ -43,6 +43,9 @@ IBM_PRICE_HISTORY = {
     date(2025, 9, 30): Decimal("295.15"),
     date(2025, 10, 31): Decimal("298.87"),
     date(2025, 12, 31): Decimal("305.50"),
+    # 2026
+    date(2026, 1, 31): Decimal("312.40"),
+    date(2026, 3, 31): Decimal("318.75"),
 }
 
 # ESPP purchase amounts (typical payroll deductions leading to these share amounts)
