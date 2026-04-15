@@ -99,6 +99,8 @@ class ESPPApp:
             []
         )  # List of IBKR lots with validation info (source of truth for display)
 
+        self.expanded_lot_dates = set()  # Dates currently expanded in parent-child view
+
         # Log level setting: 0=DEBUG, 1=INFO, 2=WARNING, 3=ERROR
         # Default to INFO (hides DEBUG messages)
         self.log_level = 1
@@ -1764,6 +1766,209 @@ class ESPPApp:
             border=ft.border.all(1, Colors.BORDER),
         )
 
+    def _build_groups_from_validated(self):
+        """Build transfer groups from ibkr_lots_validated when ibkr_transfer_groups is empty."""
+        lots_by_date = {}
+        for lot in self.ibkr_lots_validated:
+            dk = lot["date_str"]
+            if dk not in lots_by_date:
+                lots_by_date[dk] = []
+            lots_by_date[dk].append({
+                "quantity": lot["quantity"],
+                "acquisition_date": lot["date"],
+                "acquisition_date_str": lot["date_str"],
+                "fmv": lot["fmv"],
+                "expected_cost": lot["correct_cost"],
+                "status": "matched" if lot["status"] in ["ok", "wrong"] else lot["status"],
+                "ibkr_cost": lot["ibkr_cost"],
+                "delta": lot["delta"],
+                "validation_status": lot["status"],
+            })
+        groups = []
+        for dk in sorted(lots_by_date.keys(), reverse=True):
+            lots = lots_by_date[dk]
+            groups.append({
+                "transfer_date": lots[0]["acquisition_date"],
+                "transfer_date_str": dk,
+                "total_qty": sum(l["quantity"] for l in lots),
+                "lots": lots,
+                "total_expected_cost": sum(l["expected_cost"] for l in lots),
+                "matched_count": sum(1 for l in lots if l["status"] == "matched"),
+                "unmatched_count": sum(1 for l in lots if l["status"] != "matched"),
+            })
+        return groups
+
+    def _build_lot_status_widget(self, lot):
+        """Build the status widget for a single lot row."""
+        status = lot["status"]
+        ibkr_cost = lot["ibkr_cost"]
+        correct_cost = lot["correct_cost"]
+        delta = lot["delta"]
+        matched = lot["matched"]
+
+        if status == "ok":
+            w = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=100)
+            w.tooltip = "IBKR cost basis matches FMV - no action needed"
+            return w
+        elif status == "wrong":
+            delta_str = f"+${delta:.2f}" if delta > 0 else f"-${abs(delta):.2f}"
+            delta_color = Colors.ERROR if delta > 0 else Colors.WARNING
+            correct_value = f"{correct_cost:.2f}"
+
+            def make_copy_handler(value):
+                async def do_copy():
+                    await self.page.clipboard.set(value)
+                    self._log(f"📋 Copied ${value} to clipboard", "success")
+
+                def handler(e):
+                    self.page.run_task(do_copy)
+
+                return handler
+
+            w = ft.Row(
+                [
+                    ft.Text("❌", size=10),
+                    ft.Text(
+                        delta_str,
+                        size=9,
+                        color=delta_color,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                    ft.TextButton(
+                        content=ft.Text("📋", size=9),
+                        on_click=make_copy_handler(correct_value),
+                        style=ft.ButtonStyle(padding=2),
+                    ),
+                ],
+                spacing=2,
+                width=100,
+            )
+            w.tooltip = f"Wrong cost basis!\nIBKR: ${ibkr_cost:.2f}\nCorrect: ${correct_cost:.2f}\nDelta: {delta_str}\nClick 📋 to copy correct value"
+            return w
+        elif status == "dividend":
+            w = ft.Text("💰 Dividend", size=10, color=Colors.TEXT_TERTIARY, width=100)
+            w.tooltip = "Dividend reinvestment (< 1 share)\nIBKR FMV is correct - no action needed"
+            return w
+        elif status == "old_espp":
+            w = ft.Text("📦 Old ESPP", size=10, color=Colors.WARNING, width=100)
+            w.tooltip = "Old ESPP lot (≥ 1 share, no EquatePlus data)\nLikely from before EquatePlus records\nVerify FMV manually if needed"
+            return w
+        else:
+            w = ft.Text("— N/A", size=10, color=Colors.TEXT_TERTIARY, width=100)
+            w.tooltip = "No EquatePlus FMV for this date\n(Likely non-ESPP: direct purchase, DRIP, or older lot)"
+            return w
+
+    def _build_lot_row(self, lot, indent=False):
+        """Build a single lot row container."""
+        date_str = lot["date_str"]
+        qty = lot["quantity"]
+        ibkr_cost = lot["ibkr_cost"]
+        fmv = lot["fmv"]
+        correct_cost = lot["correct_cost"]
+        matched = lot["matched"]
+
+        fmv_text = f"${fmv:.2f}" if fmv else "—"
+        correct_text = f"${correct_cost:.2f}" if correct_cost else "—"
+        fmv_color = Colors.TEXT_SECONDARY if matched else Colors.TEXT_TERTIARY
+        status_widget = self._build_lot_status_widget(lot)
+
+        left_pad = 30 if indent else 10
+        bg = Colors.BG_DARK if indent else (Colors.BG_SURFACE if matched else Colors.BG_DARK)
+        border_left = ft.BorderSide(2, Colors.BORDER_LIGHT) if indent else None
+        text_size = 10 if indent else 11
+
+        return ft.Container(
+            content=ft.Row(
+                [
+                    ft.Text(date_str, size=text_size, color=Colors.TEXT_TERTIARY if indent else Colors.TEXT_PRIMARY, width=85),
+                    ft.Text(f"{qty:.4f}", size=text_size, color=Colors.TEXT_SECONDARY, width=55),
+                    ft.Text(f"${ibkr_cost:.2f}", size=text_size, color=Colors.TEXT_SECONDARY, width=75),
+                    ft.Text(fmv_text, size=text_size, color=fmv_color, width=65),
+                    ft.Text(correct_text, size=text_size, color=Colors.SUCCESS if matched else Colors.TEXT_TERTIARY, width=75),
+                    status_widget,
+                ]
+            ),
+            padding=ft.padding.only(top=4, bottom=4, right=10, left=left_pad),
+            border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER), left=border_left),
+            bgcolor=bg,
+        )
+
+    def _build_group_parent_row(self, group):
+        """Build a parent row for a date group with aggregated values."""
+        date_str = group["transfer_date_str"]
+        lots = group["lots"]
+        total_qty = group["total_qty"]
+        total_ibkr_cost = sum(l.get("ibkr_cost", 0) or 0 for l in lots)
+        total_correct = group["total_expected_cost"]
+        is_expanded = date_str in self.expanded_lot_dates
+
+        fmv_values = [l["fmv"] for l in lots if l.get("fmv")]
+        fmv_text = f"${fmv_values[0]:.2f}" if fmv_values and len(set(f"{v:.2f}" for v in fmv_values)) == 1 else "mixed"
+
+        any_wrong = any(l.get("validation_status") == "wrong" for l in lots)
+        all_ok = all(l.get("validation_status") == "ok" for l in lots)
+        group_delta = sum(
+            l.get("delta", 0) or 0 for l in lots
+            if isinstance(l.get("delta"), (int, float))
+        )
+
+        if all_ok:
+            status_widget = ft.Text("✅ OK", size=10, color=Colors.SUCCESS, width=100)
+        elif any_wrong:
+            delta_str = f"+${group_delta:.2f}" if group_delta > 0 else f"-${abs(group_delta):.2f}"
+            delta_color = Colors.ERROR if group_delta > 0 else Colors.WARNING
+            status_widget = ft.Row(
+                [
+                    ft.Text("❌", size=10),
+                    ft.Text(delta_str, size=9, color=delta_color, weight=ft.FontWeight.BOLD),
+                ],
+                spacing=2,
+                width=100,
+            )
+        else:
+            status_widget = ft.Text("—", size=10, color=Colors.TEXT_TERTIARY, width=100)
+
+        has_matched = any(l.get("status") == "matched" or l.get("validation_status") in ("ok", "wrong") for l in lots)
+        correct_text = f"${total_correct:.2f}" if total_correct else "—"
+        fmv_color = Colors.TEXT_SECONDARY if has_matched else Colors.TEXT_TERTIARY
+
+        chevron = "▼" if is_expanded else "▶"
+
+        def on_toggle(e, ds=date_str):
+            if ds in self.expanded_lot_dates:
+                self.expanded_lot_dates.discard(ds)
+            else:
+                self.expanded_lot_dates.add(ds)
+            self.content_area.content = ft.Column(
+                [self._build_sync_screen()], scroll=ft.ScrollMode.AUTO, expand=True
+            )
+            self._safe_update()
+
+        return ft.Container(
+            content=ft.Row(
+                [
+                    ft.Row(
+                        [
+                            ft.Text(chevron, size=9, color=Colors.TEXT_TERTIARY),
+                            ft.Text(date_str, size=11, color=Colors.TEXT_PRIMARY, weight=ft.FontWeight.BOLD),
+                        ],
+                        spacing=4,
+                        width=85,
+                    ),
+                    ft.Text(f"{total_qty:.4f}", size=11, color=Colors.TEXT_SECONDARY, weight=ft.FontWeight.BOLD, width=55),
+                    ft.Text(f"${total_ibkr_cost:.2f}", size=11, color=Colors.TEXT_SECONDARY, weight=ft.FontWeight.BOLD, width=75),
+                    ft.Text(fmv_text, size=11, color=fmv_color, width=65),
+                    ft.Text(correct_text, size=11, color=Colors.SUCCESS if has_matched else Colors.TEXT_TERTIARY, weight=ft.FontWeight.BOLD, width=75),
+                    status_widget,
+                ]
+            ),
+            padding=ft.padding.symmetric(vertical=6, horizontal=10),
+            border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
+            bgcolor=Colors.BG_ELEVATED,
+            on_click=on_toggle,
+            ink=True,
+        )
+
     def _build_ibkr_lots_table(self):
         """Build table showing IBKR lots with validation status and deltas (price-based matching)"""
         if not hasattr(self, "ibkr_lots_validated") or not self.ibkr_lots_validated:
@@ -1787,131 +1992,54 @@ class ESPPApp:
                 padding=Spacing.LG,
             )
 
-        total_lots = len(self.ibkr_lots_validated)
-        page_size = 10
-        total_pages = (total_lots + page_size - 1) // page_size
+        if not hasattr(self, "expanded_lot_dates"):
+            self.expanded_lot_dates = set()
 
-        # Initialize pagination state if not exists
+        groups = getattr(self, "ibkr_transfer_groups", [])
+        if not groups:
+            groups = self._build_groups_from_validated()
+
+        total_groups = len(groups)
+        page_size = 10
+        total_pages = max(1, (total_groups + page_size - 1) // page_size)
+
         if not hasattr(self, "history_page"):
             self.history_page = 0
 
-        # Calculate current page items
         start_idx = self.history_page * page_size
-        end_idx = min(start_idx + page_size, total_lots)
-        current_lots = self.ibkr_lots_validated[start_idx:end_idx]
+        end_idx = min(start_idx + page_size, total_groups)
+        current_groups = groups[start_idx:end_idx]
 
-        # Build results table - IBKR lots with delta
         rows = []
-        for lot in current_lots:
-            date_str = lot["date_str"]
-            qty = lot["quantity"]
-            ibkr_cost = lot["ibkr_cost"]
-            ibkr_cost_per_share = lot["ibkr_cost_per_share"]
-            fmv = lot["fmv"]
-            correct_cost = lot["correct_cost"]
-            delta = lot["delta"]
-            status = lot["status"]
-            matched = lot["matched"]
+        for group in current_groups:
+            child_lots = group["lots"]
+            date_str = group["transfer_date_str"]
 
-            # Build status widget with delta
-            if status == "ok":
-                status_widget = ft.Text(
-                    "✅ OK", size=10, color=Colors.SUCCESS, width=100
-                )
-                status_widget.tooltip = "IBKR cost basis matches FMV - no action needed"
-            elif status == "wrong":
-                delta_str = f"+${delta:.2f}" if delta > 0 else f"-${abs(delta):.2f}"
-                delta_color = Colors.ERROR if delta > 0 else Colors.WARNING
-                correct_value = f"{correct_cost:.2f}"
-
-                def make_copy_handler(value):
-                    async def do_copy():
-                        await self.page.clipboard.set(value)
-                        self._log(f"📋 Copied ${value} to clipboard", "success")
-
-                    def handler(e):
-                        self.page.run_task(do_copy)
-
-                    return handler
-
-                status_widget = ft.Row(
-                    [
-                        ft.Text("❌", size=10),
-                        ft.Text(
-                            delta_str,
-                            size=9,
-                            color=delta_color,
-                            weight=ft.FontWeight.BOLD,
-                        ),
-                        ft.TextButton(
-                            content=ft.Text("📋", size=9),
-                            on_click=make_copy_handler(correct_value),
-                            style=ft.ButtonStyle(padding=2),
-                        ),
-                    ],
-                    spacing=2,
-                    width=100,
-                )
-                status_widget.tooltip = f"Wrong cost basis!\nIBKR: ${ibkr_cost:.2f}\nCorrect: ${correct_cost:.2f}\nDelta: {delta_str}\nClick 📋 to copy correct value"
-            elif status == "dividend":
-                # Dividend lot - small fractional shares, no EQ match, IBKR FMV is authoritative
-                status_widget = ft.Text(
-                    "💰 Dividend", size=10, color=Colors.TEXT_TERTIARY, width=100
-                )
-                status_widget.tooltip = "Dividend reinvestment (< 1 share)\nIBKR FMV is correct - no action needed"
-            elif status == "old_espp":
-                # Old ESPP lot - larger quantity but no EQ data (before EquatePlus records)
-                status_widget = ft.Text(
-                    "📦 Old ESPP", size=10, color=Colors.WARNING, width=100
-                )
-                status_widget.tooltip = "Old ESPP lot (≥ 1 share, no EquatePlus data)\nLikely from before EquatePlus records\nVerify FMV manually if needed"
-            else:  # no_fmv or other - non-ESPP shares
-                status_widget = ft.Text(
-                    "— N/A", size=10, color=Colors.TEXT_TERTIARY, width=100
-                )
-                status_widget.tooltip = "No EquatePlus FMV for this date\n(Likely non-ESPP: direct purchase, DRIP, or older lot)"
-
-            # Show FMV and correct cost only if matched
-            fmv_text = f"${fmv:.2f}" if fmv else "—"
-            correct_text = f"${correct_cost:.2f}" if correct_cost else "—"
-            fmv_color = Colors.TEXT_SECONDARY if matched else Colors.TEXT_TERTIARY
-
-            rows.append(
-                ft.Container(
-                    content=ft.Row(
-                        [
-                            ft.Text(
-                                date_str, size=11, color=Colors.TEXT_PRIMARY, width=85
-                            ),
-                            ft.Text(
-                                f"{qty:.4f}",
-                                size=11,
-                                color=Colors.TEXT_SECONDARY,
-                                width=55,
-                            ),
-                            ft.Text(
-                                f"${ibkr_cost:.2f}",
-                                size=11,
-                                color=Colors.TEXT_SECONDARY,
-                                width=75,
-                            ),
-                            ft.Text(fmv_text, size=11, color=fmv_color, width=65),
-                            ft.Text(
-                                correct_text,
-                                size=11,
-                                color=(
-                                    Colors.SUCCESS if matched else Colors.TEXT_TERTIARY
-                                ),
-                                width=75,
-                            ),
-                            status_widget,
-                        ]
-                    ),
-                    padding=ft.padding.symmetric(vertical=6, horizontal=10),
-                    border=ft.border.only(bottom=ft.BorderSide(1, Colors.BORDER)),
-                    bgcolor=Colors.BG_SURFACE if matched else Colors.BG_DARK,
-                )
-            )
+            if len(child_lots) == 1:
+                single = self.ibkr_lots_validated
+                match = [l for l in single if l["date_str"] == date_str]
+                if match:
+                    rows.append(self._build_lot_row(match[0]))
+                else:
+                    lot_data = child_lots[0]
+                    fallback = {
+                        "date_str": lot_data.get("acquisition_date_str", date_str),
+                        "quantity": lot_data["quantity"],
+                        "ibkr_cost": lot_data.get("ibkr_cost", lot_data.get("expected_cost", 0) or 0),
+                        "ibkr_cost_per_share": lot_data.get("ibkr_cost_per_share", 0),
+                        "fmv": lot_data.get("fmv"),
+                        "correct_cost": lot_data.get("expected_cost", 0),
+                        "delta": lot_data.get("delta", 0),
+                        "status": lot_data.get("validation_status", "ok"),
+                        "matched": lot_data.get("status") == "matched",
+                    }
+                    rows.append(self._build_lot_row(fallback))
+            else:
+                rows.append(self._build_group_parent_row(group))
+                if date_str in self.expanded_lot_dates:
+                    matched_lots = [l for l in self.ibkr_lots_validated if l["date_str"] == date_str]
+                    for lot in matched_lots:
+                        rows.append(self._build_lot_row(lot, indent=True))
 
         # Pagination controls
         def on_prev(e):
@@ -5906,7 +6034,7 @@ def run_gui(web: bool = False, demo: bool = False):
             import uvicorn
 
             asgi_app = ft.app(target=app.main, export_asgi_app=True)
-            uvicorn.run(asgi_app, host="127.0.0.1", port=port, log_level="warning")
+            uvicorn.run(asgi_app, host="0.0.0.0", port=port, log_level="warning")
         except ImportError:
             # uvicorn not available, fall back to default
             ft.app(target=app.main, port=port, view=ft.AppView.WEB_BROWSER)
