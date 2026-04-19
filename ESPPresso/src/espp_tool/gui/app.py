@@ -573,36 +573,24 @@ class ESPPApp:
                                 color=Colors.TEXT_TERTIARY,
                             ),
                             ft.Container(expand=True),
-                            ft.Column(
+                            ft.Row(
                                 [
                                     ft.Text(
-                                        "Build & Design by Asaf Alfandary",
-                                        size=11,
-                                        color=Colors.TEXT_TERTIARY,
-                                        italic=True,
+                                        "Contribute: ",
+                                        size=9,
+                                        color=Colors.TEXT_SECONDARY,
                                     ),
-                                    ft.Row(
-                                        [
-                                            ft.Text(
-                                                "Contribute: ",
-                                                size=9,
-                                                color=Colors.TEXT_SECONDARY,
-                                            ),
-                                            ft.TextButton(
-                                                content=ft.Text(
-                                                    "gitlab.cee.redhat.com/aalfanda/ESPPresso",
-                                                    size=9,
-                                                    color=Colors.TEXT_SECONDARY,
-                                                ),
-                                                url="https://gitlab.cee.redhat.com/aalfanda/ESPPresso",
-                                                style=ft.ButtonStyle(padding=0),
-                                            ),
-                                        ],
-                                        spacing=0,
+                                    ft.TextButton(
+                                        content=ft.Text(
+                                            "gitlab.cee.redhat.com/aalfanda/ESPPresso",
+                                            size=9,
+                                            color=Colors.TEXT_SECONDARY,
+                                        ),
+                                        url="https://gitlab.cee.redhat.com/aalfanda/ESPPresso",
+                                        style=ft.ButtonStyle(padding=0),
                                     ),
                                 ],
-                                spacing=2,
-                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                                spacing=0,
                             ),
                         ]
                     ),
