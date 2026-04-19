@@ -2083,13 +2083,13 @@ class ESPPApp:
         )
 
     def _build_groups_from_validated(self):
-        """Build transfer groups from ibkr_lots_validated when ibkr_transfer_groups is empty."""
-        lots_by_date = {}
+        """Build transfer groups from ibkr_lots_validated, keyed by transfer_date."""
+        lots_by_transfer = {}
         for lot in self.ibkr_lots_validated:
-            dk = lot["date_str"]
-            if dk not in lots_by_date:
-                lots_by_date[dk] = []
-            lots_by_date[dk].append({
+            tk = lot.get("transfer_date_str", lot["date_str"])
+            if tk not in lots_by_transfer:
+                lots_by_transfer[tk] = []
+            lots_by_transfer[tk].append({
                 "quantity": lot["quantity"],
                 "acquisition_date": lot["date"],
                 "acquisition_date_str": lot["date_str"],
@@ -2101,11 +2101,16 @@ class ESPPApp:
                 "validation_status": lot["status"],
             })
         groups = []
-        for dk in sorted(lots_by_date.keys(), reverse=True):
-            lots = lots_by_date[dk]
+        for tk in sorted(lots_by_transfer.keys(), reverse=True):
+            lots = lots_by_transfer[tk]
+            from datetime import datetime as _dt
+            try:
+                t_date = _dt.strptime(tk, "%Y-%m-%d").date()
+            except (ValueError, TypeError):
+                t_date = lots[0]["acquisition_date"]
             groups.append({
-                "transfer_date": lots[0]["acquisition_date"],
-                "transfer_date_str": dk,
+                "transfer_date": t_date,
+                "transfer_date_str": tk,
                 "total_qty": sum(l["quantity"] for l in lots),
                 "lots": lots,
                 "total_expected_cost": sum(l["expected_cost"] for l in lots),
@@ -2330,10 +2335,12 @@ class ESPPApp:
         for group in current_groups:
             child_lots = group["lots"]
             date_str = group["transfer_date_str"]
+            is_orphan = group.get("is_orphan", False)
 
-            if len(child_lots) == 1:
+            if is_orphan and len(child_lots) == 1:
                 single = self.ibkr_lots_validated
-                match = [l for l in single if l["date_str"] == date_str]
+                match = [l for l in single if l.get("transfer_date_str", l["date_str"]) == date_str
+                         and l["date_str"] == date_str]
                 if match:
                     rows.append(self._build_lot_row(match[0]))
                 else:
@@ -2353,7 +2360,10 @@ class ESPPApp:
             else:
                 rows.append(self._build_group_parent_row(group))
                 if date_str in self.expanded_lot_dates:
-                    matched_lots = [l for l in self.ibkr_lots_validated if l["date_str"] == date_str]
+                    matched_lots = [
+                        l for l in self.ibkr_lots_validated
+                        if l.get("transfer_date_str", l["date_str"]) == date_str
+                    ]
                     for lot in matched_lots:
                         rows.append(self._build_lot_row(lot, indent=True))
 
@@ -2509,7 +2519,7 @@ class ESPPApp:
         header = ft.Container(
             content=ft.Row(
                 [
-                    ft.Text("Date", size=10, color=Colors.TEXT_TERTIARY, width=85),
+                    ft.Text("Transfer / Acq Date", size=10, color=Colors.TEXT_TERTIARY, width=85),
                     ft.Text("Qty", size=10, color=Colors.TEXT_TERTIARY, width=55),
                     ft.Text("IBKR Cost", size=10, color=Colors.TEXT_TERTIARY, width=75),
                     ft.Text("FMV/Shr", size=10, color=Colors.TEXT_TERTIARY, width=65),
@@ -2606,7 +2616,8 @@ class ESPPApp:
                 # Write header
                 writer.writerow(
                     [
-                        "Date",
+                        "Transfer Date",
+                        "Acquisition Date",
                         "Quantity",
                         "IBKR Cost",
                         "IBKR Cost/Share",
@@ -2622,6 +2633,7 @@ class ESPPApp:
                 for lot in self.ibkr_lots_validated:
                     writer.writerow(
                         [
+                            lot.get("transfer_date_str", lot["date_str"]),
                             lot["date_str"],
                             f"{lot['quantity']:.4f}",
                             f"{lot['ibkr_cost']:.2f}",
@@ -3397,7 +3409,7 @@ class ESPPApp:
             except Exception as save_ex:
                 self._log(f"   Could not save XML: {save_ex}", "warning")
 
-            # Parse IBKR lots (OpenPositions, Lots, Transfers, etc.) for cost basis validation
+            # Parse sell-trade Lot elements (FIFO breakdowns with acquisition dates)
             ibkr_lots = client.parse_lots(xml_content, symbol="IBM")
             self._log(
                 f"   Found {len(ibkr_lots)} IBM lots in Flex report (historical)",
@@ -3420,33 +3432,38 @@ class ESPPApp:
                 "positions": ibkr_open_positions,
             }
 
-            # Also try parsing transfers
-            ibkr_transfers = client.parse_transfers(
+            # Parse transfers with their sub-lots and enrich with acquisition dates
+            from ..ibkr_flex import enrich_transfers_with_sell_lots
+
+            ibkr_transfers = client.parse_transfers_with_lots(
                 xml_content, symbol="IBM", direction="IN"
             )
             self._log(f"   Found {len(ibkr_transfers)} IBM incoming transfers", "info")
+
+            orphan_lots = enrich_transfers_with_sell_lots(ibkr_transfers, ibkr_lots)
+            self._log(
+                f"   Enriched transfers ({sum(len(t.lots) for t in ibkr_transfers)} sub-lots), "
+                f"{len(orphan_lots)} orphan lots",
+                "info",
+            )
 
             # Show debug warnings from parser
             for warning in client.warnings:
                 if warning.startswith("DEBUG:"):
                     self._log(
                         f"   {warning}", "debug"
-                    )  # Use debug level for DEBUG messages
+                    )
                 else:
                     self._log(f"   ⚠️ {warning}", "warning")
 
             # ============================================================
             # PRICE-BASED MATCHING ALGORITHM
             # ============================================================
-            # Build lookup by purchase price (rounded to $1 buckets for tolerance)
-            eq_by_price = (
-                {}
-            )  # price_bucket -> list of {'price': Decimal, 'fmv': Decimal, 'quantity': Decimal, 'date': date}
-            eq_all_purchases = []  # All EQ purchases for fallback search
+            eq_by_price = {}
+            eq_all_purchases = []
 
             for lot in self.sync_data.calculated_lots:
                 acq_date = lot.acquisition_date
-                # Use the actual purchase price from the lot (discounted price paid)
                 purchase_price = Decimal(str(lot.purchase_price))
 
                 lot_info = {
@@ -3457,7 +3474,6 @@ class ESPPApp:
                 }
                 eq_all_purchases.append(lot_info)
 
-                # Store in price bucket (round to nearest $1 for lookup)
                 price_bucket = int(purchase_price)
                 if price_bucket not in eq_by_price:
                     eq_by_price[price_bucket] = []
@@ -3468,11 +3484,9 @@ class ESPPApp:
                 "info",
             )
 
-            # Helper function to find EQ purchase by expected price
             def find_eq_by_price(expected_price, tolerance=Decimal("2.0")):
                 """Find EQ purchase that matches the expected price within tolerance"""
                 matches = []
-                # Check nearby price buckets
                 price_bucket = int(expected_price)
                 for bucket in [price_bucket - 1, price_bucket, price_bucket + 1]:
                     for eq in eq_by_price.get(bucket, []):
@@ -3481,12 +3495,10 @@ class ESPPApp:
                             matches.append((eq, diff))
 
                 if matches:
-                    # Return best match (smallest price difference)
                     matches.sort(key=lambda x: x[1])
                     return matches[0][0], matches[0][1]
                 return None, None
 
-            # Sum up EquatePlus totals
             total_eq_shares = sum(
                 Decimal(str(lot.quantity)) for lot in self.sync_data.calculated_lots
             )
@@ -3495,9 +3507,10 @@ class ESPPApp:
                 for lot in self.sync_data.calculated_lots
             )
 
-            # Process each IBKR lot - this is the SOURCE OF TRUTH for display
-            # For each IBKR lot, look up the correct FMV from EquatePlus
-            self.ibkr_lots_validated = []  # Clear and rebuild
+            # ============================================================
+            # VALIDATE LOTS AND BUILD TRANSFER-GROUPED DATA
+            # ============================================================
+            self.ibkr_lots_validated = []
             total_ibkr_shares = Decimal("0")
             total_ibkr_cost = Decimal("0")
             total_correct_cost = Decimal("0")
@@ -3505,63 +3518,55 @@ class ESPPApp:
             matched_count = 0
             unmatched_count = 0
 
-            for ibkr_lot in ibkr_lots:
-                total_ibkr_shares += ibkr_lot.quantity
-                total_ibkr_cost += ibkr_lot.cost_basis
+            def _validate_lot(lot_qty, lot_cost_basis, lot_cost_per_share, acq_date, transfer_date_val):
+                """Validate a single lot against EquatePlus and return a validated-lot dict."""
+                nonlocal total_ibkr_shares, total_ibkr_cost, total_correct_cost, total_delta
+                nonlocal matched_count, unmatched_count
 
-                acq_date = ibkr_lot.acquisition_date
+                qty = Decimal(str(lot_qty))
+                cost_basis = Decimal(str(lot_cost_basis))
+                cps = Decimal(str(lot_cost_per_share))
+
+                total_ibkr_shares += qty
+                total_ibkr_cost += cost_basis
+
                 date_str = (
                     acq_date.strftime("%Y-%m-%d")
                     if hasattr(acq_date, "strftime")
                     else str(acq_date)
                 )
-
-                # PRICE-BASED MATCHING (dual strategy)
-                # IBKR cost_per_share may be either:
-                #   A) The purchase price (discounted) — most common for ESPP transfers
-                #   B) The FMV (correct cost basis) — if IBKR already has the right value
-                ibkr_cost = ibkr_lot.cost_per_share
-
-                # Strategy 1: IBKR cost = purchase price → match directly against EQ prices
-                matched_eq_direct, diff_direct = find_eq_by_price(
-                    ibkr_cost, tolerance=Decimal("2.0")
+                transfer_date_str = (
+                    transfer_date_val.strftime("%Y-%m-%d")
+                    if hasattr(transfer_date_val, "strftime")
+                    else str(transfer_date_val)
                 )
 
-                # Strategy 2: IBKR cost = FMV → expected purchase price = cost × 0.85
-                expected_if_fmv = ibkr_cost * Decimal("0.85")
+                matched_eq_direct, diff_direct = find_eq_by_price(
+                    cps, tolerance=Decimal("2.0")
+                )
+                expected_if_fmv = cps * Decimal("0.85")
                 matched_eq_fmv, diff_fmv = find_eq_by_price(
                     expected_if_fmv, tolerance=Decimal("2.0")
                 )
 
-                # Pick the best match
                 matched_eq = None
                 if matched_eq_direct and matched_eq_fmv:
-                    if diff_direct <= diff_fmv:
-                        matched_eq = matched_eq_direct
-                    else:
-                        matched_eq = matched_eq_fmv
+                    matched_eq = matched_eq_direct if diff_direct <= diff_fmv else matched_eq_fmv
                 elif matched_eq_direct:
                     matched_eq = matched_eq_direct
                 elif matched_eq_fmv:
                     matched_eq = matched_eq_fmv
 
                 if matched_eq:
-                    # ESPP lot - found matching purchase by price
-                    # Use the FMV from EQ (the correct Fair Market Value)
                     eq_fmv = matched_eq["fmv"]
-                    correct_cost = ibkr_lot.quantity * eq_fmv
-                    delta = float(ibkr_lot.cost_basis) - float(correct_cost)
+                    correct_cost = qty * eq_fmv
+                    delta = float(cost_basis) - float(correct_cost)
                     total_correct_cost += correct_cost
                     total_delta += Decimal(str(delta))
                     matched_count += 1
 
-                    # Determine status (tolerance of $3 to account for rounding differences)
-                    if abs(delta) < 3.0:
-                        status = "ok"
-                    else:
-                        status = "wrong"
+                    status = "ok" if abs(delta) < 3.0 else "wrong"
 
-                    # Log the match details
                     eq_date_str = (
                         matched_eq["date"].strftime("%Y-%m-%d")
                         if hasattr(matched_eq["date"], "strftime")
@@ -3569,118 +3574,169 @@ class ESPPApp:
                     )
                     if eq_date_str != date_str:
                         self._log(
-                            f"   📦 {date_str}: Matched to EQ {eq_date_str} by price (IBKR ${ibkr_cost:.2f} ≈ EQ ${matched_eq['price']:.2f})",
+                            f"   📦 {date_str}: Matched to EQ {eq_date_str} by price (IBKR ${cps:.2f} ~ EQ ${matched_eq['price']:.2f})",
                             "info",
                         )
 
-                    self.ibkr_lots_validated.append(
-                        {
-                            "date": acq_date,
-                            "date_str": date_str,
-                            "quantity": float(ibkr_lot.quantity),
-                            "ibkr_cost": float(ibkr_lot.cost_basis),
-                            "ibkr_cost_per_share": float(ibkr_lot.cost_per_share),
-                            "fmv": float(eq_fmv),
-                            "correct_cost": float(correct_cost),
-                            "delta": delta,
-                            "status": status,
-                            "matched": True,
-                            "match_type": "espp",
-                            "matched_eq_date": eq_date_str,
-                        }
-                    )
+                    return {
+                        "date": acq_date,
+                        "date_str": date_str,
+                        "transfer_date": transfer_date_val,
+                        "transfer_date_str": transfer_date_str,
+                        "quantity": float(qty),
+                        "ibkr_cost": float(cost_basis),
+                        "ibkr_cost_per_share": float(cps),
+                        "fmv": float(eq_fmv),
+                        "correct_cost": float(correct_cost),
+                        "delta": delta,
+                        "status": status,
+                        "matched": True,
+                        "match_type": "espp",
+                        "matched_eq_date": eq_date_str,
+                    }
                 else:
-                    # No price match - distinguish between DIVIDEND and OLD ESPP
-                    # Key insight: Dividends are typically small fractional shares (< 1 share)
-                    # Old ESPP lots (before EquatePlus data) are typically >= 1 share
                     unmatched_count += 1
-
-                    # No EQ data to determine correct cost
-                    correct_cost = ibkr_lot.cost_basis
+                    correct_cost = cost_basis
                     delta = 0.0
-
-                    # Determine if this is a dividend or old ESPP lot based on quantity
-                    # Threshold: 1 share - dividends are typically fractional reinvestments
-                    is_dividend = float(ibkr_lot.quantity) < 1.0
+                    is_dividend = float(qty) < 1.0
 
                     if is_dividend:
                         status = "dividend"
                         match_type = "dividend"
                         self._log(
-                            f"   💰 {date_str}: Dividend ({float(ibkr_lot.quantity):.4f} shares) - IBKR cost ${ibkr_cost:.2f}",
+                            f"   💰 {date_str}: Dividend ({float(qty):.4f} shares) - IBKR cost ${cps:.2f}",
                             "info",
                         )
                     else:
                         status = "old_espp"
                         match_type = "old_espp"
                         self._log(
-                            f"   📦 {date_str}: Old ESPP ({float(ibkr_lot.quantity):.4f} shares, no EQ data) - IBKR cost ${ibkr_cost:.2f}",
+                            f"   📦 {date_str}: Old ESPP ({float(qty):.4f} shares, no EQ data) - IBKR cost ${cps:.2f}",
                             "info",
                         )
 
-                    self.ibkr_lots_validated.append(
-                        {
-                            "date": acq_date,
-                            "date_str": date_str,
-                            "quantity": float(ibkr_lot.quantity),
-                            "ibkr_cost": float(ibkr_lot.cost_basis),
-                            "ibkr_cost_per_share": float(ibkr_lot.cost_per_share),
-                            "fmv": float(ibkr_cost),  # No EQ match — show IBKR's value
-                            "correct_cost": float(correct_cost),
-                            "delta": delta,
-                            "status": status,
-                            "matched": False,
-                            "match_type": match_type,
-                        }
-                    )
+                    return {
+                        "date": acq_date,
+                        "date_str": date_str,
+                        "transfer_date": transfer_date_val,
+                        "transfer_date_str": transfer_date_str,
+                        "quantity": float(qty),
+                        "ibkr_cost": float(cost_basis),
+                        "ibkr_cost_per_share": float(cps),
+                        "fmv": float(cps),
+                        "correct_cost": float(correct_cost),
+                        "delta": delta,
+                        "status": status,
+                        "matched": False,
+                        "match_type": match_type,
+                    }
 
-            # Sort by date descending (newest first)
+            # Validate lots from enriched transfers (primary source)
+            for transfer in ibkr_transfers:
+                for tl in transfer.lots:
+                    acq = tl.acquisition_date or transfer.transfer_date
+                    cost_basis = tl.cost_basis if tl.cost_basis is not None else Decimal("0")
+                    cps = tl.cost_per_share if tl.cost_per_share is not None else (
+                        cost_basis / tl.quantity if tl.quantity > 0 else Decimal("0")
+                    )
+                    validated = _validate_lot(
+                        tl.quantity, cost_basis, cps, acq, transfer.transfer_date
+                    )
+                    self.ibkr_lots_validated.append(validated)
+
+            # Validate orphan lots (sell lots not matched to any transfer)
+            for ol in orphan_lots:
+                validated = _validate_lot(
+                    ol.quantity, ol.cost_basis, ol.cost_per_share,
+                    ol.acquisition_date, ol.acquisition_date,
+                )
+                self.ibkr_lots_validated.append(validated)
+
             self.ibkr_lots_validated.sort(key=lambda x: x["date"], reverse=True)
 
             # ============================================================
-            # BUILD ibkr_transfer_groups FOR UI BACKWARD COMPATIBILITY
+            # BUILD ibkr_transfer_groups KEYED BY TRANSFER DATE
             # ============================================================
-            # Group validated lots by acquisition date (for existing UI)
-            lots_by_date = {}
+            transfer_group_map = {}
+            orphan_validated = []
+
             for lot in self.ibkr_lots_validated:
-                date_key = lot["date_str"]
-                if date_key not in lots_by_date:
-                    lots_by_date[date_key] = []
-                lots_by_date[date_key].append(
-                    {
-                        "quantity": lot["quantity"],
-                        "acquisition_date": lot["date"],
-                        "acquisition_date_str": lot["date_str"],
-                        "fmv": lot["fmv"],
-                        "expected_cost": lot["correct_cost"],
-                        "status": (
-                            "matched"
-                            if lot["status"] in ["ok", "wrong"]
-                            else lot["status"]
-                        ),
-                        "ibkr_cost": lot["ibkr_cost"],
-                        "delta": lot["delta"],
-                        "validation_status": lot["status"],  # ok, wrong, or dividend
-                    }
-                )
+                t_str = lot["transfer_date_str"]
+                d_str = lot["date_str"]
+                if t_str == d_str and not any(
+                    t.transfer_date.strftime("%Y-%m-%d") == t_str for t in ibkr_transfers
+                ):
+                    orphan_validated.append(lot)
+                else:
+                    if t_str not in transfer_group_map:
+                        transfer_group_map[t_str] = []
+                    transfer_group_map[t_str].append(lot)
 
-            # Build transfer groups (one per date)
-            for date_str in sorted(lots_by_date.keys(), reverse=True):
-                lots = lots_by_date[date_str]
-                transfer_date = lots[0]["acquisition_date"]
+            for t_str in sorted(transfer_group_map.keys(), reverse=True):
+                lots = transfer_group_map[t_str]
+                child_lots = []
+                for lot in lots:
+                    child_lots.append(
+                        {
+                            "quantity": lot["quantity"],
+                            "acquisition_date": lot["date"],
+                            "acquisition_date_str": lot["date_str"],
+                            "fmv": lot["fmv"],
+                            "expected_cost": lot["correct_cost"],
+                            "status": (
+                                "matched"
+                                if lot["status"] in ["ok", "wrong"]
+                                else lot["status"]
+                            ),
+                            "ibkr_cost": lot["ibkr_cost"],
+                            "delta": lot["delta"],
+                            "validation_status": lot["status"],
+                        }
+                    )
 
-                matched_in_group = sum(1 for l in lots if l["status"] == "matched")
-                unmatched_in_group = sum(1 for l in lots if l["status"] != "matched")
+                transfer_date = lots[0]["transfer_date"]
+                matched_in_group = sum(1 for l in child_lots if l["status"] == "matched")
+                unmatched_in_group = sum(1 for l in child_lots if l["status"] != "matched")
 
                 self.ibkr_transfer_groups.append(
                     {
                         "transfer_date": transfer_date,
-                        "transfer_date_str": date_str,
-                        "total_qty": sum(l["quantity"] for l in lots),
-                        "lots": lots,
-                        "total_expected_cost": sum(l["expected_cost"] for l in lots),
+                        "transfer_date_str": t_str,
+                        "total_qty": sum(l["quantity"] for l in child_lots),
+                        "lots": child_lots,
+                        "total_expected_cost": sum(l["expected_cost"] for l in child_lots),
                         "matched_count": matched_in_group,
                         "unmatched_count": unmatched_in_group,
+                    }
+                )
+
+            # Add orphan lots as individual groups (dividends, old ESPP, etc.)
+            for lot in orphan_validated:
+                child = {
+                    "quantity": lot["quantity"],
+                    "acquisition_date": lot["date"],
+                    "acquisition_date_str": lot["date_str"],
+                    "fmv": lot["fmv"],
+                    "expected_cost": lot["correct_cost"],
+                    "status": (
+                        "matched"
+                        if lot["status"] in ["ok", "wrong"]
+                        else lot["status"]
+                    ),
+                    "ibkr_cost": lot["ibkr_cost"],
+                    "delta": lot["delta"],
+                    "validation_status": lot["status"],
+                }
+                self.ibkr_transfer_groups.append(
+                    {
+                        "transfer_date": lot["date"],
+                        "transfer_date_str": lot["date_str"],
+                        "total_qty": lot["quantity"],
+                        "lots": [child],
+                        "total_expected_cost": lot["correct_cost"],
+                        "matched_count": 1 if child["status"] == "matched" else 0,
+                        "unmatched_count": 0 if child["status"] == "matched" else 1,
+                        "is_orphan": True,
                     }
                 )
 
@@ -4107,7 +4163,7 @@ class ESPPApp:
                 # Also add to flat validated list (for new data structure)
                 demo_ibkr_cost = (
                     expected_cost if expected_cost else qty * 200.0
-                )  # Fake IBKR cost
+                )
                 self.ibkr_lots_validated.append(
                     {
                         "date": eq_lot.acquisition_date,
@@ -4116,6 +4172,8 @@ class ESPPApp:
                             if acq_date_str != "Unknown"
                             else transfer_date.strftime("%Y-%m-%d")
                         ),
+                        "transfer_date": transfer_date,
+                        "transfer_date_str": transfer_date.strftime("%Y-%m-%d"),
                         "quantity": qty,
                         "ibkr_cost": demo_ibkr_cost,
                         "ibkr_cost_per_share": demo_ibkr_cost / qty if qty > 0 else 0,

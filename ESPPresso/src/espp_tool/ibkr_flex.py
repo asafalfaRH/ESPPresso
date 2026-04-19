@@ -37,48 +37,45 @@ class FlexLot:
     cost_basis: Decimal
     cost_per_share: Decimal
     currency: str = "USD"
+    trade_date: Optional[date] = None
+    
+    @classmethod
+    def _parse_date(cls, date_str: str) -> Optional[date]:
+        """Parse a date string in various IBKR formats."""
+        if not date_str or not date_str.strip():
+            return None
+        for fmt in ['%Y%m%d', '%Y-%m-%d']:
+            try:
+                return datetime.strptime(date_str.split(';')[0].split(' ')[0], fmt).date()
+            except ValueError:
+                continue
+        return None
     
     @classmethod
     def from_xml(cls, element: ET.Element) -> Optional['FlexLot']:
         """Parse from XML element. Returns None for summary rows (no acquisition date)."""
         # Try multiple possible date field names
-        date_str = None
-        for date_field in ['dateAcquired', 'openDateTime', 'acquiredDate', 'acquisitionDate', 'openDate', 'reportDate']:
-            date_str = element.get(date_field)
-            if date_str and date_str.strip():  # Check for non-empty string
-                break
-            date_str = None  # Reset if empty
-        
-        # Parse date - handle different formats, or use today if no date available
         acq_date = None
-        if date_str:
-            for fmt in ['%Y%m%d', '%Y-%m-%d', '%Y%m%d;%H%M%S', '%Y-%m-%d %H:%M:%S']:
-                try:
-                    # Take only date part if datetime
-                    acq_date = datetime.strptime(date_str.split(';')[0].split(' ')[0], fmt.split(';')[0].split(' ')[0]).date()
-                    break
-                except ValueError:
-                    continue
+        for date_field in ['dateAcquired', 'openDateTime', 'acquiredDate', 'acquisitionDate', 'openDate', 'reportDate']:
+            acq_date = cls._parse_date(element.get(date_field, ''))
+            if acq_date:
+                break
         
-        # If no date found/parsed, skip this element (summary rows have no date)
-        # Summary rows in IBKR Flex have openDateTime="" and represent total position
         if not acq_date:
             return None
         
-        # Try multiple field names for cost basis
-        # IBKR uses 'cost' in Lot elements, 'costBasis' in other elements
+        trade_date = cls._parse_date(element.get('tradeDate', ''))
+        
         cost_basis_str = (element.get('costBasis') or element.get('costBasisMoney') or 
                           element.get('cost') or '0')
-        cost_basis = abs(Decimal(cost_basis_str))  # Use abs() since sells show negative
+        cost_basis = abs(Decimal(cost_basis_str))
         
         cost_per_share_str = element.get('costBasisPerShare') or element.get('costBasisPrice') or '0'
         cost_per_share = Decimal(cost_per_share_str)
         
-        # Also try 'position' field for quantity (used in OpenPositions)
         quantity_str = element.get('quantity') or element.get('position') or '0'
-        quantity = abs(Decimal(quantity_str))  # Use abs() since sells show negative
+        quantity = abs(Decimal(quantity_str))
         
-        # If cost_per_share not available, calculate from cost_basis / quantity
         if cost_per_share == 0 and quantity > 0 and cost_basis > 0:
             cost_per_share = cost_basis / quantity
         
@@ -89,6 +86,7 @@ class FlexLot:
             cost_basis=cost_basis,
             cost_per_share=cost_per_share,
             currency=element.get('currency', 'USD'),
+            trade_date=trade_date,
         )
 
 
@@ -98,6 +96,9 @@ class FlexTransferLot:
     symbol: str
     transfer_date: date
     quantity: Decimal
+    acquisition_date: Optional[date] = None
+    cost_basis: Optional[Decimal] = None
+    cost_per_share: Optional[Decimal] = None
     
     @classmethod
     def from_xml(cls, element: ET.Element) -> 'FlexTransferLot':
@@ -105,7 +106,6 @@ class FlexTransferLot:
         quantity = Decimal(element.get('quantity', '0'))
         transfer_date_str = element.get('date', '')
         
-        # Parse transfer date
         transfer_date = datetime.strptime(transfer_date_str, '%Y%m%d').date() if transfer_date_str else date.today()
         
         return cls(
@@ -150,6 +150,89 @@ class FlexTransfer:
             isin=element.get('isin', ''),
             lots=[],
         )
+
+
+def enrich_transfers_with_sell_lots(
+    transfers: List[FlexTransfer],
+    sell_lots: List[FlexLot],
+    quantity_tolerance: Decimal = Decimal("0.001"),
+    max_days_after: int = 30,
+) -> List[FlexLot]:
+    """
+    Cross-reference Transfer/TransferLot data with sell-trade Lot data to attach
+    acquisition dates and cost bases to each TransferLot.
+
+    Returns the list of sell_lots that were NOT matched to any transfer (orphans).
+    """
+    from datetime import timedelta
+
+    available = list(sell_lots)
+
+    for transfer in sorted(transfers, key=lambda t: t.transfer_date):
+        t_date = transfer.transfer_date
+        window_end = t_date + timedelta(days=max_days_after)
+
+        candidates = [
+            lot for lot in available
+            if lot.trade_date is not None
+            and t_date <= lot.trade_date <= window_end
+        ]
+
+        for tl in transfer.lots:
+            # Try exact quantity match first
+            best = None
+            best_day_diff = max_days_after + 1
+            for sl in candidates:
+                if abs(sl.quantity - tl.quantity) < quantity_tolerance:
+                    day_diff = (sl.trade_date - t_date).days if sl.trade_date else max_days_after + 1
+                    if day_diff < best_day_diff:
+                        best = sl
+                        best_day_diff = day_diff
+
+            if best is not None:
+                tl.acquisition_date = best.acquisition_date
+                tl.cost_basis = best.cost_basis
+                if best.quantity > 0:
+                    tl.cost_per_share = best.cost_basis / best.quantity
+                candidates.remove(best)
+                available.remove(best)
+                continue
+
+            # Fallback: combine multiple sell lots whose openDateTime matches and
+            # whose quantities sum to the TransferLot quantity (e.g. 9 = 1 + 8).
+            # To avoid matching lots from a different transfer's sell, restrict
+            # to the nearest trade_date first, then widen if no match found.
+            trade_dates_seen = sorted(set(
+                sl.trade_date for sl in candidates if sl.trade_date is not None
+            ))
+            matched_fallback = False
+            for td in trade_dates_seen:
+                td_candidates = [sl for sl in candidates if sl.trade_date == td]
+                by_acq: Dict[date, List[FlexLot]] = {}
+                for sl in td_candidates:
+                    by_acq.setdefault(sl.acquisition_date, []).append(sl)
+
+                for acq_date, group in by_acq.items():
+                    group_qty = sum(s.quantity for s in group)
+                    if abs(group_qty - tl.quantity) < quantity_tolerance:
+                        tl.acquisition_date = acq_date
+                        tl.cost_basis = sum(s.cost_basis for s in group)
+                        if group_qty > 0:
+                            tl.cost_per_share = tl.cost_basis / group_qty
+                        for s in group:
+                            candidates.remove(s)
+                            available.remove(s)
+                        matched_fallback = True
+                        break
+                if matched_fallback:
+                    break
+
+        # For any TransferLot still without an acquisition date, default to transfer date
+        for tl in transfer.lots:
+            if tl.acquisition_date is None:
+                tl.acquisition_date = transfer.transfer_date
+
+    return available
 
 
 class IBKRFlexClient:
