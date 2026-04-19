@@ -500,7 +500,7 @@ class ESPPApp:
                                     # Version
                                     ft.Container(
                                         content=ft.Text(
-                                            "v1.1.1",
+                                            "v1.2.0",
                                             size=11,
                                             color=Colors.TEXT_TERTIARY,
                                         ),
@@ -1669,14 +1669,17 @@ class ESPPApp:
         """Build portfolio summary card showing CURRENT holdings (not historical)"""
 
         # Use current holdings from OpenPositions (what you actually hold now)
-        # NOT historical lots (which include sold shares)
-        if hasattr(self, "ibkr_current_holdings") and self.ibkr_current_holdings:
+        # Fall back to validated lots if holdings are missing or zero
+        if (
+            hasattr(self, "ibkr_current_holdings")
+            and self.ibkr_current_holdings
+            and self.ibkr_current_holdings.get("shares", 0) > 0
+        ):
             total_shares = self.ibkr_current_holdings["shares"]
             total_ibkr_cost = self.ibkr_current_holdings["cost_basis"]
         else:
-            # Fallback to validated lots if current holdings not available
             total_shares = sum(lot["quantity"] for lot in self.ibkr_lots_validated)
-            total_ibkr_cost = sum(lot["ibkr_cost"] for lot in self.ibkr_lots_validated)
+            total_ibkr_cost = sum(lot.get("ibkr_cost", 0) or 0 for lot in self.ibkr_lots_validated)
 
         # Get current IBM price
         current_price = (
@@ -1699,7 +1702,7 @@ class ESPPApp:
             return ft.Container(
                 content=ft.Column(
                     [
-                        ft.Text(label, size=11, color=Colors.TEXT_TERTIARY),
+                        ft.Text(label, size=12, color=Colors.TEXT_SECONDARY),
                         ft.Text(value, size=18, weight=ft.FontWeight.BOLD, color=color),
                         (
                             ft.Text(sublabel, size=10, color=Colors.TEXT_TERTIARY)
@@ -4197,6 +4200,15 @@ class ESPPApp:
             "total_delta": 0.0,
             "matched_lots": matched_count,
             "unmatched_lots": unmatched_count,
+        }
+
+        # Set current holdings so Portfolio Summary has data in demo mode
+        demo_total_shares = sum(lot["quantity"] for lot in self.ibkr_lots_validated)
+        demo_total_cost = sum(lot.get("ibkr_cost", 0) or 0 for lot in self.ibkr_lots_validated)
+        self.ibkr_current_holdings = {
+            "shares": demo_total_shares,
+            "cost_basis": demo_total_cost,
+            "positions": [],
         }
 
         # Log results
