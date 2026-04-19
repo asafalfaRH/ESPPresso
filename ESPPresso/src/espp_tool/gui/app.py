@@ -51,6 +51,9 @@ class ESPPApp:
         self.log_column: Optional[ft.Column] = None
         self.nav_column: Optional[ft.Column] = None
 
+        # When True, auto-expand the Setup Guide on next Settings screen build
+        self._auto_expand_setup_guide = False
+
         # Demo mode flag
         self.demo_mode = demo_mode
 
@@ -700,6 +703,17 @@ class ESPPApp:
 
         self._safe_update()
 
+    def _navigate_to_setup_guide(self):
+        """Navigate to Settings and auto-expand the Setup Guide."""
+        self._auto_expand_setup_guide = True
+        self.current_screen_index = 3
+        self.nav_column.controls = self._build_nav_items()
+        screen_content = self._build_settings_screen()
+        self.content_area.content = ft.Column(
+            [screen_content], scroll=ft.ScrollMode.AUTO
+        )
+        self._safe_update()
+
     # =========================================================================
     # SYNC SCREEN
     # =========================================================================
@@ -1167,23 +1181,25 @@ class ESPPApp:
             content=ft.Column(
                 [
                     ft.Text(
-                        "🎯 First Time Setup Required",
+                        "⚠️ IBKR Setup Required Before First Sync",
                         size=13,
                         weight=ft.FontWeight.BOLD,
+                        color=Colors.ERROR,
+                    ),
+                    ft.Container(height=4),
+                    ft.Text(
+                        "You must first configure the IBKR Flex API in your IBKR portal. "
+                        "This is crucial - without it, ESPPresso cannot extract your data.",
+                        size=11,
                         color=Colors.WARNING,
                     ),
                     ft.Container(height=8),
-                    ft.Text(
-                        "Before you can sync, configure IBKR settings:",
-                        size=11,
-                        color=Colors.TEXT_SECONDARY,
-                    ),
-                    ft.Container(height=4),
                     ft.Row(
                         [
                             ft.Text("1️⃣", size=14),
                             ft.Text(
-                                "Go to Settings (bottom left)",
+                                "Set up a Flex Query in your IBKR portal first "
+                                "(follow the Setup Guide in Settings)",
                                 size=11,
                                 color=Colors.TEXT_SECONDARY,
                             ),
@@ -1194,7 +1210,7 @@ class ESPPApp:
                         [
                             ft.Text("2️⃣", size=14),
                             ft.Text(
-                                "Fill in IBKR Flex Token & Query ID",
+                                "Go to Settings and enter your Account ID, Flex Token, and Query ID",
                                 size=11,
                                 color=Colors.TEXT_SECONDARY,
                             ),
@@ -1205,7 +1221,7 @@ class ESPPApp:
                         [
                             ft.Text("3️⃣", size=14),
                             ft.Text(
-                                "(Optional) Add Username & Password",
+                                "(Optional) Add IBKR and EquatePlus username and password",
                                 size=11,
                                 color=Colors.TEXT_TERTIARY,
                             ),
@@ -1216,12 +1232,19 @@ class ESPPApp:
                         [
                             ft.Text("4️⃣", size=14),
                             ft.Text(
-                                "Come back and click Start Sync",
+                                "Come back here and click Start Sync",
                                 size=11,
                                 color=Colors.TEXT_SECONDARY,
                             ),
                         ],
                         spacing=8,
+                    ),
+                    ft.Container(height=4),
+                    ft.Text(
+                        "Go to Settings now to see the full Setup Guide with screenshots.",
+                        size=10,
+                        color=Colors.TEXT_TERTIARY,
+                        italic=True,
                     ),
                 ],
                 spacing=6,
@@ -1229,7 +1252,7 @@ class ESPPApp:
             padding=Spacing.MD,
             bgcolor=Colors.BG_ELEVATED,
             border_radius=8,
-            border=ft.border.all(1, Colors.WARNING),
+            border=ft.border.all(1, Colors.ERROR),
             visible=not self.sync_data and not self.demo_mode and not ibkr_configured,
         )
 
@@ -1261,30 +1284,42 @@ class ESPPApp:
                                     weight=ft.FontWeight.BOLD,
                                 ),
                                 ft.Text(
-                                    "  • IBKR Account ID",
+                                    "  - IBKR Account ID",
                                     size=10,
                                     color=Colors.TEXT_TERTIARY,
                                 ),
                                 ft.Text(
-                                    "  • IBKR Flex Token",
+                                    "  - IBKR Flex Token",
                                     size=10,
                                     color=Colors.TEXT_TERTIARY,
                                 ),
                                 ft.Text(
-                                    "  • IBKR Query ID",
+                                    "  - IBKR Query ID",
                                     size=10,
                                     color=Colors.TEXT_TERTIARY,
                                 ),
                                 ft.Text(
-                                    "  • IBKR Username & Password (optional)",
+                                    "  - IBKR Username & Password (optional)",
                                     size=10,
                                     color=Colors.TEXT_TERTIARY,
+                                ),
+                                ft.Container(height=4),
+                                ft.TextButton(
+                                    content=ft.Text(
+                                        "If sync fails or shows incorrect data - "
+                                        "Open Setup Guide in Settings >>",
+                                        size=10,
+                                        color=Colors.WARNING,
+                                        italic=True,
+                                    ),
+                                    on_click=lambda e: self._navigate_to_setup_guide(),
+                                    style=ft.ButtonStyle(padding=0),
                                 ),
                             ],
                             spacing=4,
                         ),
                         padding=ft.padding.all(8),
-                        bgcolor="#3d2e1a",  # Dark orange
+                        bgcolor="#3d2e1a",
                         border_radius=6,
                     ),
                     ft.Container(height=8),
@@ -5675,6 +5710,32 @@ class ESPPApp:
         setup_content = ft.Container(
             content=ft.Column(
                 [
+                    # CRUCIAL warning banner
+                    ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Text(
+                                    "⚠️ IMPORTANT - READ BEFORE YOU START",
+                                    size=13,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=Colors.ERROR,
+                                ),
+                                ft.Text(
+                                    "This IBKR Flex Query setup is crucial. If any section or field "
+                                    "is missing, ESPPresso will NOT be able to extract your data "
+                                    "correctly. Follow every step below exactly as described.",
+                                    size=11,
+                                    color=Colors.WARNING,
+                                ),
+                            ],
+                            spacing=4,
+                        ),
+                        padding=ft.padding.all(10),
+                        bgcolor="#3d1a1a",
+                        border_radius=6,
+                        border=ft.border.all(1, Colors.ERROR),
+                    ),
+                    ft.Container(height=8),
                     ft.Container(
                         content=ft.Text(
                             "📋 Complete Setup Guide",
@@ -5684,6 +5745,7 @@ class ESPPApp:
                         ),
                         padding=ft.padding.only(bottom=12),
                     ),
+                    # STEP 1
                     ft.Text(
                         "STEP 1: Login to IBKR Client Portal",
                         size=13,
@@ -5706,6 +5768,7 @@ class ESPPApp:
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Container(height=12),
+                    # STEP 2
                     ft.Text(
                         "STEP 2: Navigate to Flex Queries",
                         size=13,
@@ -5728,6 +5791,7 @@ class ESPPApp:
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Container(height=12),
+                    # STEP 3
                     ft.Text(
                         "STEP 3: Create a New Flex Query",
                         size=13,
@@ -5735,7 +5799,7 @@ class ESPPApp:
                         color=Colors.TEXT_PRIMARY,
                     ),
                     ft.Text(
-                        "1. Click the '➕ Create' button (top right corner)",
+                        "1. Click the '+ Create' button (top right corner)",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
@@ -5752,41 +5816,51 @@ class ESPPApp:
                         color=Colors.TEXT_PRIMARY,
                     ),
                     ft.Text(
-                        "  • Query Name: 'IBM ESPP Cost Basis' (or any name you prefer)",
+                        "  - Query Name: 'IBM ESPP Cost Basis' (or any name you prefer)",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "  • Date Format: yyyyMMdd", size=11, color=Colors.TEXT_TERTIARY
+                        "  - Date Format: yyyyMMdd", size=11, color=Colors.TEXT_TERTIARY
                     ),
                     ft.Text(
-                        "  • Date Period: Last 365 Calendar Days (or longer)",
+                        "  - Date Period: Last 365 Calendar Days (or longer)",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "  • Include: Closed/Open Positions",
+                        "  - Include: Closed/Open Positions",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
-                    ft.Container(height=8),
-                    ft.Text(
-                        "CRITICAL: Sections to Enable:",
-                        size=11,
-                        weight=ft.FontWeight.BOLD,
-                        color=Colors.WARNING,
+                    ft.Container(height=10),
+                    # SECTIONS WARNING
+                    ft.Container(
+                        content=ft.Column(
+                            [
+                                ft.Text(
+                                    "CRITICAL: Sections to Enable",
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=Colors.ERROR,
+                                ),
+                                ft.Text(
+                                    "You MUST enable ALL sections listed below. Scroll down to "
+                                    "the 'Sections' area and click each section name to expand it. "
+                                    "For each section, enable the Options at the top, then check "
+                                    "every Field listed below.",
+                                    size=11,
+                                    color=Colors.WARNING,
+                                ),
+                            ],
+                            spacing=4,
+                        ),
+                        padding=ft.padding.all(8),
+                        bgcolor="#3d2e1a",
+                        border_radius=6,
+                        border=ft.border.all(1, Colors.WARNING),
                     ),
-                    ft.Text(
-                        "  1. Scroll down to the 'Sections' area",
-                        size=11,
-                        color=Colors.TEXT_TERTIARY,
-                    ),
-                    ft.Text(
-                        "  2. Click each section name to expand and configure:",
-                        size=11,
-                        color=Colors.TEXT_TERTIARY,
-                    ),
-                    ft.Container(height=8),
+                    ft.Container(height=10),
                     # TRANSFERS SECTION
                     ft.Text(
                         "📦 TRANSFERS",
@@ -5795,15 +5869,22 @@ class ESPPApp:
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "  Options: ☑️ Transfer  ☑️ Lot", size=10, color=Colors.SUCCESS
+                        "  Options (buttons at top): Transfer [ON]  Lot [ON]",
+                        size=10,
+                        color=Colors.SUCCESS,
                     ),
                     ft.Text(
-                        "  Fields: Symbol, Date, Date/Time, Quantity, Transfer Price,",
+                        "  Fields (checkboxes): Symbol, Date, Date/Time, Quantity,",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "          Position Amount, Description, ISIN, Direction, Delivering Broker",
+                        "    Transfer Price, Position Amount, Description, ISIN,",
+                        size=10,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text(
+                        "    Direction, Delivering Broker",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
@@ -5816,17 +5897,17 @@ class ESPPApp:
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "  Options: ☑️ Execution  ☑️ Closed Lots  ☑️ Wash Sales",
+                        "  Options (buttons at top): Execution [ON]  Closed Lots [ON]  Wash Sales [ON]",
                         size=10,
                         color=Colors.SUCCESS,
                     ),
                     ft.Text(
-                        "  Fields: Cost Basis, Symbol, Trade Date, Quantity, Realized P/L,",
+                        "  Fields (checkboxes): Cost Basis, Symbol, Trade Date, Quantity,",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "          Orig Trade Price, Buy/Sell, Open Date Time",
+                        "    Realized P/L, Orig Trade Price, Buy/Sell, Open Date Time",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
@@ -5839,15 +5920,17 @@ class ESPPApp:
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "  Options: ☑️ Summary  ☑️ Lot", size=10, color=Colors.SUCCESS
+                        "  Options (buttons at top): Summary [ON]  Lot [ON]",
+                        size=10,
+                        color=Colors.SUCCESS,
                     ),
                     ft.Text(
-                        "  Fields: Symbol, ISIN, Quantity, Cost Basis Price,",
+                        "  Fields (checkboxes): Symbol, ISIN, Quantity, Cost Basis Price,",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "          Cost Basis Money, Open Date Time",
+                        "    Cost Basis Money, Open Date Time",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
@@ -5860,17 +5943,17 @@ class ESPPApp:
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "  Options: ☑️ Detail  ☑️ Closed Lots",
+                        "  Options (buttons at top): Detail [ON]  Closed Lots [ON]",
                         size=10,
                         color=Colors.SUCCESS,
                     ),
                     ft.Text(
-                        "  Fields: Symbol, Date/Time, Action Description, Value,",
+                        "  Fields (checkboxes): Symbol, Date/Time, Action Description,",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "          Quantity, Cost Basis, Realized P/L",
+                        "    Value, Quantity, Cost Basis, Realized P/L",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
@@ -5883,46 +5966,58 @@ class ESPPApp:
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "  Fields: Asset Class, Symbol, Total Realized and Unrealized P/L",
+                        "  Fields (checkboxes): Asset Class, Symbol, Total Realized and Unrealized P/L",
                         size=10,
                         color=Colors.TEXT_TERTIARY,
                     ),
-                    ft.Container(height=8),
+                    ft.Container(height=10),
+                    # REMAINING QUERY SETTINGS
                     ft.Text(
-                        "  3. Under 'Symbols': Leave blank or enter 'IBM' to filter",
+                        "3. Under 'Symbols': Leave blank or enter 'IBM' to filter",
+                        size=11,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text(
+                        "4. Under 'Date Period': Set to 'Last 365 Calendar Days' or longer",
+                        size=11,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text(
+                        "5. Under 'Delivery Configuration':",
+                        size=11,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text("     - Format: XML", size=11, color=Colors.TEXT_TERTIARY),
+                    ft.Text(
+                        "     - Include Header: Yes",
+                        size=11,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text(
+                        "     - Include Trailer: Yes",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Container(height=8),
                     ft.Text(
-                        "  5. Under 'Delivery Configuration':",
-                        size=11,
-                        color=Colors.TEXT_TERTIARY,
-                    ),
-                    ft.Text("     • Format: XML", size=11, color=Colors.TEXT_TERTIARY),
-                    ft.Text(
-                        "     • Include Header: Yes",
-                        size=11,
-                        color=Colors.TEXT_TERTIARY,
-                    ),
-                    ft.Text(
-                        "     • Include Trailer: Yes",
-                        size=11,
-                        color=Colors.TEXT_TERTIARY,
-                    ),
-                    ft.Container(height=8),
-                    ft.Text(
-                        "  6. Click 'Save' at the bottom",
+                        "6. Click 'Save' at the bottom",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "  7. IMPORTANT: Note the Query ID (6-digit number shown)",
+                        "7. IMPORTANT: Note the Query ID (the number shown at the top of",
+                        size=11,
+                        color=Colors.WARNING,
+                        weight=ft.FontWeight.BOLD,
+                    ),
+                    ft.Text(
+                        "   the query details page, e.g. 1375978). You will need it below.",
                         size=11,
                         color=Colors.WARNING,
                         weight=ft.FontWeight.BOLD,
                     ),
                     ft.Container(height=12),
+                    # STEP 4
                     ft.Text(
                         "STEP 4: Enable Flex Web Service & Generate Token",
                         size=13,
@@ -5930,22 +6025,23 @@ class ESPPApp:
                         color=Colors.TEXT_PRIMARY,
                     ),
                     ft.Text(
-                        "1. On the Flex Queries page, look for the gear icon (⚙️) in the top right",
+                        "1. On the Flex Queries page, look for the gear icon in the top right",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "2. Click 'Configure Flex Web Service' or 'Settings'",
+                        "2. Click 'Configure Flex Web Service'",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "3. Toggle the 'Enable Flex Web Service' switch to ON",
+                        "3. Make sure the 'Flex Web Service Status' checkbox is CHECKED",
                         size=11,
-                        color=Colors.TEXT_SECONDARY,
+                        color=Colors.WARNING,
+                        weight=ft.FontWeight.BOLD,
                     ),
                     ft.Text(
-                        "4. Click the 'Generate Token' button",
+                        "4. Click the 'Generate New Token' button (or use existing token if valid)",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
@@ -5961,11 +6057,22 @@ class ESPPApp:
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "6. Save the token somewhere safe (you'll paste it below)",
+                        "6. Save the token somewhere safe (you will paste it below)",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
+                    ft.Text(
+                        "   Note: Tokens have an expiration date. If your token expires,",
+                        size=10,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
+                    ft.Text(
+                        "   generate a new one and update it in Settings.",
+                        size=10,
+                        color=Colors.TEXT_TERTIARY,
+                    ),
                     ft.Container(height=12),
+                    # STEP 5
                     ft.Text(
                         "STEP 5: Get Your Account ID",
                         size=13,
@@ -5978,7 +6085,7 @@ class ESPPApp:
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "2. You'll see your account ID (format: UXXXXXXXX)",
+                        "2. You will see your account ID (format: UXXXXXXXX)",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
@@ -5986,6 +6093,7 @@ class ESPPApp:
                         "3. Copy this Account ID", size=11, color=Colors.TEXT_SECONDARY
                     ),
                     ft.Container(height=12),
+                    # STEP 6
                     ft.Text(
                         "STEP 6: Fill in the Form Above",
                         size=13,
@@ -6003,17 +6111,17 @@ class ESPPApp:
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "3. Query ID: Enter the 6-digit Query ID from Step 3",
+                        "3. Query ID: Enter the Query ID number from Step 3",
                         size=11,
                         color=Colors.TEXT_SECONDARY,
                     ),
                     ft.Text(
-                        "4. IBKR Username (optional): For auto-login during verification",
+                        "4. IBKR Username (optional): For auto-login during browser verification",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
                     ft.Text(
-                        "5. IBKR Password (optional): For auto-login during verification",
+                        "5. IBKR Password (optional): For auto-login during browser verification",
                         size=11,
                         color=Colors.TEXT_TERTIARY,
                     ),
@@ -6051,8 +6159,11 @@ class ESPPApp:
             padding=ft.padding.all(12),
             bgcolor=Colors.BG_ELEVATED,
             border_radius=8,
-            visible=False,
+            visible=self._auto_expand_setup_guide,
         )
+
+        auto_expanded = self._auto_expand_setup_guide
+        self._auto_expand_setup_guide = False
 
         def toggle_setup(e):
             setup_content.visible = not setup_content.visible
@@ -6063,11 +6174,17 @@ class ESPPApp:
             )
             self._safe_update()
 
+        initial_label = (
+            "▼ Hide Full Setup Guide"
+            if auto_expanded
+            else "📖 Show Full Setup Guide (Complete Step-by-Step Instructions) ▶"
+        )
+
         setup_instructions = ft.Column(
             [
                 ft.TextButton(
                     content=ft.Text(
-                        "📖 Show Full Setup Guide (Complete Step-by-Step Instructions) ▶",
+                        initial_label,
                         color=Colors.RED,
                         weight=ft.FontWeight.BOLD,
                     ),
