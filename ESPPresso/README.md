@@ -21,6 +21,7 @@
 | ☕ **Modern GUI** | Professional dark-themed interface built with Flet |
 | 🔄 **Auto-Sync** | Extract ESPP history from EquatePlus with one click |
 | 🔗 **IBKR Integration** | Connect to IBKR Flex API for automatic transfer matching |
+| 📦 **Transfer Validation** | IBKR lots grouped by transfer date with acquisition-date sub-lots |
 | 📥 **CSV Export** | Download CSV files ready for IBKR cost basis upload |
 | 🧮 **Smart Calculator** | Calculate FMV-based cost basis for IBKR transfers |
 | 💵 **Sell Calculator** | Plan sales with tax estimation |
@@ -103,12 +104,13 @@ This opens ESPPresso in your browser at `http://127.0.0.1:PORT`
 
 ### 1️⃣ Sync Tab - The Main Dashboard
 
-**Step 1: Configure IBKR (one-time setup)**
-1. Go to **Settings** tab
-2. Enter your **IBKR Account ID**
-3. Enter your **Flex Token** and **Query ID** (see IBKR Setup below)
-4. (Optional) Add EquatePlus username/password for auto-login
-5. Click **Save All Settings**
+**Step 1: Configure IBKR Flex Query in IBKR Portal (one-time setup)**
+1. **IMPORTANT**: First set up a Flex Query in your IBKR portal - this is required
+2. Go to **Settings** tab in ESPPresso
+3. Open the **Full Setup Guide** for step-by-step instructions
+4. Enter your **IBKR Account ID**, **Flex Token**, and **Query ID**
+5. (Optional) Add EquatePlus username/password for auto-login
+6. Click **Save All Settings**
 
 **Step 2: Start Sync**
 1. Click **Start Sync** → Browser opens for EquatePlus login
@@ -118,13 +120,13 @@ This opens ESPPresso in your browser at `http://127.0.0.1:PORT`
 5. **Automatic matching** links each IBKR lot to its EquatePlus acquisition date
 
 **Step 3: Review & Export**
-- View **Purchase History** organized by year
-- Each transfer shows matched lots with:
+- View the **IBKR Cost Basis Validation** table grouped by transfer date
+- Each transfer expands to show its acquisition-date sub-lots with:
   - Acquisition Date (from EquatePlus)
-  - Quantity
-  - FMV per share
-  - Total Cost Basis
-- Click **📥 CSV** to download cost basis file for IBKR upload
+  - Quantity, IBKR Cost, FMV per share
+  - Correct Cost Basis and delta (difference)
+  - Status (OK / Wrong / Dividend)
+- Click **CSV** to download the full lot history with both transfer and acquisition dates
 
 ### 2️⃣ Calculator Tab
 Manual FMV calculator for quick calculations.
@@ -133,7 +135,8 @@ Manual FMV calculator for quick calculations.
 Plan share sales with estimated tax calculations.
 
 ### 4️⃣ Settings Tab
-- IBKR Flex API configuration
+- IBKR Flex API configuration (Account ID, Flex Token, Query ID)
+- Built-in **Setup Guide** with step-by-step Flex Query configuration instructions
 - EquatePlus auto-login credentials
 - Quick links to IBKR and EquatePlus portals
 
@@ -142,6 +145,10 @@ Plan share sales with estimated tax calculations.
 ## 🔧 IBKR Flex Query Setup
 
 To enable automatic transfer matching and cost basis validation, you need to create a Flex Query in IBKR:
+
+> **IMPORTANT**: This configuration is crucial. If any section or field is missing,
+> ESPPresso will not be able to extract your data correctly. The app also includes
+> a built-in Setup Guide (Settings tab) that mirrors these instructions.
 
 ### Step 1: Create a New Flex Query
 
@@ -277,11 +284,12 @@ Scroll down to **Sections** and enable the following. Click on each section name
 
 ### Step 6: Generate Flex Token
 
-1. On the Flex Queries page, click the gear icon (⚙️)
+1. On the Flex Queries page, click the gear icon
 2. Click **Configure Flex Web Service**
-3. Toggle **Enable Flex Web Service** to ON
-4. Click **Generate Token**
+3. Make sure the **Flex Web Service Status** checkbox is checked
+4. Click **Generate New Token** (or use existing if still valid)
 5. ⚠️ **Copy the token immediately!** (shown only once)
+6. Note: Tokens have an expiration date - regenerate and update in Settings if expired
 
 ### Step 7: Enter in ESPPresso Settings
 
