@@ -6159,10 +6159,9 @@ class ESPPApp:
             padding=ft.padding.all(12),
             bgcolor=Colors.BG_ELEVATED,
             border_radius=8,
-            visible=self._auto_expand_setup_guide,
+            visible=True,
         )
 
-        auto_expanded = self._auto_expand_setup_guide
         self._auto_expand_setup_guide = False
 
         def toggle_setup(e):
@@ -6170,21 +6169,15 @@ class ESPPApp:
             e.control.content.value = (
                 "▼ Hide Full Setup Guide"
                 if setup_content.visible
-                else "📖 Show Full Setup Guide (Complete Step-by-Step Instructions) ▶"
+                else "▶ Show Full Setup Guide"
             )
             self._safe_update()
-
-        initial_label = (
-            "▼ Hide Full Setup Guide"
-            if auto_expanded
-            else "📖 Show Full Setup Guide (Complete Step-by-Step Instructions) ▶"
-        )
 
         setup_instructions = ft.Column(
             [
                 ft.TextButton(
                     content=ft.Text(
-                        initial_label,
+                        "▼ Hide Full Setup Guide",
                         color=Colors.RED,
                         weight=ft.FontWeight.BOLD,
                     ),
@@ -6231,6 +6224,37 @@ class ESPPApp:
                     ft.Container(height=Spacing.SM),
                     ft.Text(status_text, size=12, color=status_color),
                     ft.Container(height=Spacing.LG),
+                    # STEP 1: Setup Guide (open by default)
+                    ft.Text(
+                        "STEP 1: Follow the IBKR Setup Guide",
+                        size=14,
+                        weight=ft.FontWeight.BOLD,
+                        color=Colors.RED,
+                    ),
+                    ft.Text(
+                        "You must configure a Flex Query in your IBKR portal before using ESPPresso. "
+                        "Follow every step below.",
+                        size=11,
+                        color=Colors.WARNING,
+                    ),
+                    ft.Container(height=Spacing.SM),
+                    setup_instructions,
+                    ft.Container(height=Spacing.LG),
+                    ft.Divider(height=1, color=Colors.BORDER),
+                    ft.Container(height=Spacing.LG),
+                    # STEP 2: Credentials form
+                    ft.Text(
+                        "STEP 2: Enter Your Credentials",
+                        size=14,
+                        weight=ft.FontWeight.BOLD,
+                        color=Colors.RED,
+                    ),
+                    ft.Text(
+                        "Paste the Account ID, Flex Token, and Query ID you obtained in Step 1.",
+                        size=11,
+                        color=Colors.TEXT_SECONDARY,
+                    ),
+                    ft.Container(height=Spacing.SM),
                     self.account_id_field,
                     ft.Container(height=Spacing.SM),
                     self.flex_token_field,
@@ -6309,8 +6333,6 @@ class ESPPApp:
                             ),
                         ]
                     ),
-                    ft.Container(height=Spacing.LG),
-                    setup_instructions,
                 ]
             ),
             bgcolor=Colors.BG_SURFACE,
